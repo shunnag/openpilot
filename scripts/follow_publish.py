@@ -20,7 +20,7 @@ import tempfile
 
 import bootimg
 from boot_download import MAX_BOOT_SIZE, fetch_boot
-from compose import utc_time, validate_pin
+from compose import manifest_other_partitions, utc_time, validate_pin
 import follow_state as fs
 from follow_git import StateWriter
 import kernel_assemble as assembly
@@ -400,6 +400,7 @@ class Publisher:
     pin = {'release_tag': tag, 'tag': f'wpa3.sae={number}', 'withdrawn': None,
            'derived_from': {'boot_hash_raw': sha256(stock), 'boot_url': next(x['url'] for x in item['manifest'] if x['name'] == 'boot'),
                             'system_hash_raw': next(x['hash_raw'] for x in item['manifest'] if x['name'] == 'system'),
+                            'other_partitions': manifest_other_partitions(item['manifest']),
                             'agnos_py_blob': item['agnos_py_blob']},
            'auto': {'kernel_commit': candidate['commit'], 'builder_commit': candidate['builder_commit'],
                     'recipe_sha256': recipe, 'patchset_sha256': patchset, 'baseline_release': item['baseline_release'],

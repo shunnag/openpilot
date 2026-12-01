@@ -8,7 +8,7 @@ import sys
 
 from boot_download import fetch_boot
 from compose import AGNOS_PY, MANIFEST, apply_tether, apply_ui, blob, error_text, git, launch_values, load_pin, resolve_commit, select_apn_patch, select_launcher_patch, supplicant_files, temporary_index
-from compose import agnos20, agnos_py_blobs, apn_ui_left_out, apply_modem_bundle, check_modem_bundle, select_tether_patch, select_ui_patch
+from compose import agnos20, agnos_py_blobs, apn_ui_left_out, apply_modem_bundle, check_modem_bundle, check_other_partitions, select_tether_patch, select_ui_patch
 from follow_state import load, mode_value, resolve_supplicant
 
 
@@ -62,7 +62,11 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
         expected = pin["derived_from"][f"{name}_hash_raw"]
         if len(entries) != 1 or entries[0]["hash_raw"] != expected:
           raise ValueError(f"upstream {name}.hash_raw differs from derived_from ({expected})")
-      print("G2: OK: stock boot/system hashes match derived_from", flush=True)
+      message = "stock boot/system hashes match derived_from"
+      if "other_partitions" in pin["derived_from"]:
+        check_other_partitions(manifest, pin["derived_from"]["other_partitions"])
+        message += " and other partitions match the reviewed pin"
+      print(f"G2: OK: {message}", flush=True)
 
       gate = "G3"
       oid = git(repo, "rev-parse", f"{upstream}:{AGNOS_PY}").decode().strip()

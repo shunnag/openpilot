@@ -135,7 +135,7 @@ class TestApnRaylibNb(unittest.TestCase):
     expmode = compose.APN_RELEASE_EXPMODE_PATCH
     noperm = self.noperm_variant(upstream)
     # Worker trees are frozen at fe9cfa498 for the older APN forms, the expmode form at 47cddaad1 and the noperm launcher
-    # at 3b86d757b, with any UI or APN form. Only a pin without a modem override (APN UI left out) hashes the live composer.
+    # at 3b86d757b, with any UI or APN form.
     for base, ui_patch, apn_patches, sensitive in ((upstream, compose.UI_PATCH, (old, nb), False), (snd, compose.UI_PATCH, (old, nb), False),
                                                    (worker, compose.UI_WORKER_PATCH, (old, nb), False),
                                                    (snd, compose.UI_PATCH, (expmode,), False), (worker, compose.UI_WORKER_PATCH, (expmode,), False),
@@ -166,7 +166,8 @@ class TestApnRaylibNb(unittest.TestCase):
     # git show 3b86d757b:scripts/compose.py | shasum -a 256
     self.assertEqual(compose.NOPERM_COMPOSE_SHA256, "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421acbcdf449c")
     self.assertNotEqual(compose.NOPERM_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
-    # The new selection, an AGNOS >= 20 pin without a modem override, hashes the live composer on every launcher form.
+    # The no-modem-override form keeps the digest it used before the other_partitions review.
+    self.assertEqual(compose.MODEM_NONE_COMPOSE_SHA256, "ea45c17d0d115d6d38e5947c589ba89105ed996640e8ab7455a5478a18562980")
     none = deepcopy(resolved)
     none["pin"]["modem"] = {"override": "none", "stock_sha256": "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1",
                             "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"}
@@ -175,7 +176,7 @@ class TestApnRaylibNb(unittest.TestCase):
         launcher = compose.select_launcher_patch(self.repo, base)
         before = compose.inputs_hash(base, none, launcher, apn="auto")
         with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
-          self.assertNotEqual(compose.inputs_hash(base, none, launcher, apn="auto"), before)
+          self.assertEqual(compose.inputs_hash(base, none, launcher, apn="auto"), before)
         # --apn off on the same pin is not the new selection.
         off = compose.inputs_hash(base, none, launcher)
         with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):

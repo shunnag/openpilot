@@ -34,6 +34,10 @@ STOCK_206_REFERENCE = ROOT / "follow/reference/agnos20.6/modem.py"
 # itself on its USB Ethernet (qcautoconnect, wwan0). The 20.7 pin ships no override for it.
 STOCK_207_SHA256 = "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1"
 STOCK_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.py"
+BOOTLOADERS_207 = {
+  "xbl": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+  "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+}
 APN_UI_FILES = ("openpilot/common/hardware/comma/apn_auth_store.py", "openpilot/selfdrive/ui/lib/modem_status.py",
                 "openpilot/system/ui/widgets/modem_status_dialog.py")
 LEFT_OUT_G9 = ("pins no modem override: no APN-auth UI or wpa3/modem.py; "
@@ -362,6 +366,8 @@ class TestAgnos20Compose(unittest.TestCase):
     for entry in manifest:
       if entry["name"] in ("boot", "system"):
         entry["hash_raw"] = pin["derived_from"][f'{entry["name"]}_hash_raw']
+      elif entry["name"] in BOOTLOADERS_207:
+        entry["hash_raw"] = BOOTLOADERS_207[entry["name"]]
     launch = compose.blob(self.repo, upstream, "launch_env.sh").replace(b'"20.1"', b'"20.7"')
     upstream = self.noperm_variant(self.variant_many({"launch_env.sh": launch, compose.MANIFEST: compose.manifest_bytes(manifest)},
                                                      upstream))
@@ -374,6 +380,8 @@ class TestAgnos20Compose(unittest.TestCase):
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
       "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+      "other_partitions": {**compose.manifest_other_partitions(json.loads((compose_fixture.REF / compose.MANIFEST).read_text())),
+                           **BOOTLOADERS_207},
     })
     upstream, resolved = self.real_207_fixture(pin)
     pin_file = self.work / "real-20.7-pin.json"

@@ -24,7 +24,7 @@ class TestResolver(unittest.TestCase):
     self.agnos_py = pins.git_blob_id(b"agnos.py\n")
     pin = deepcopy(json.loads((compose.ROOT / "agnos/pins.json").read_text())["19.8"])
     pin["derived_from"].update(boot_url=self.base_url, boot_hash_raw=hashlib.sha256(self.base).hexdigest(),
-                               agnos_py_blob=self.agnos_py)
+                               agnos_py_blob=self.agnos_py, other_partitions={"xbl": "a" * 64, "abl": "b" * 64})
     self.pins = {"19.8": pin}
     self.version = "19.9"
     self.calls = []
@@ -32,6 +32,8 @@ class TestResolver(unittest.TestCase):
     self.manifest = [
       {"name": "boot", "url": self.stock_url, "hash_raw": hashlib.sha256(self.stock).hexdigest(), "size": len(self.stock)},
       {"name": "system", "hash_raw": "c" * 64},
+      {"name": "abl", "hash_raw": "b" * 64},
+      {"name": "xbl", "hash_raw": "a" * 64},
     ]
     self.addCleanup(patch.stopall)
     patch("pins.blob", side_effect=self.blob).start()
@@ -145,6 +147,7 @@ class TestResolver(unittest.TestCase):
     self.assertEqual(resolved["pin"]["derived_from"], {
       "boot_hash_raw": self.manifest[0]["hash_raw"], "boot_url": self.stock_url,
       "system_hash_raw": "c" * 64, "agnos_py_blob": self.agnos_py,
+      "other_partitions": {"xbl": "a" * 64, "abl": "b" * 64},
     })
     self.assertEqual(self.pins, original)
     self.assertEqual([call[0] for call in self.calls], [self.stock_url, self.base_url])
@@ -158,6 +161,21 @@ class TestResolver(unittest.TestCase):
     self.pins["19.10"]["derived_from"].update(boot_url=url, boot_hash_raw=hashlib.sha256(self.downloads[url]).hexdigest())
     self.assertEqual(self.resolve()["base"], "19.8")
     self.assertEqual([call[0] for call in self.calls], [self.stock_url, url, self.base_url])
+
+  def test_equivalent_kernel_requires_the_reviewed_partition_set(self):
+    for name in ("abl", "xbl"):
+      entry = next(row for row in self.manifest if row["name"] == name)
+      with self.subTest(name=name), patch.dict(entry, hash_raw="d" * 64):
+        with self.assertRaisesRegex(ValueError, f"non-boot manifest entries differ from the reviewed pin: {name}$"):
+          self.resolve()
+    self.manifest.append({"name": "new_partition", "hash_raw": "e" * 64})
+    with self.assertRaisesRegex(ValueError, "differ from the reviewed pin: new_partition$"):
+      self.resolve()
+
+  def test_equivalent_kernel_without_a_partition_review_holds(self):
+    del self.pins["19.8"]["derived_from"]["other_partitions"]
+    with self.assertRaisesRegex(ValueError, r"base AGNOS 19\.8 has no reviewed derived_from\.other_partitions"):
+      self.resolve()
 
   def test_equivalent_with_agnos_py_change_holds(self):
     self.agnos_py = "b" * 40
@@ -179,6 +197,7 @@ class TestResolver(unittest.TestCase):
     self.assertEqual(resolved["pin"]["derived_from"], {
       "boot_hash_raw": self.manifest[0]["hash_raw"], "boot_url": self.stock_url, "system_hash_raw": "c" * 64,
       "agnos_py_blob": reviewed, "agnos_py_blobs_reviewed": [pins.git_blob_id(b"agnos.py\n")],
+      "other_partitions": {"xbl": "a" * 64, "abl": "b" * 64},
     })
     compose.validate_pin("19.9", resolved["pin"])
     self.assertEqual(self.pins, original)
@@ -372,6 +391,18 @@ class TestPinValidation(unittest.TestCase):
   def setUp(self):
     self.pin = json.loads((compose.ROOT / "agnos/pins.json").read_text())["19.8"]
 
+  def test_other_partitions_schema(self):
+    digest = "a" * 64
+    origin = self.pin["derived_from"]
+    for valid in ({}, {"xbl_config": digest}):
+      with self.subTest(valid=valid), patch.dict(origin, other_partitions=valid):
+        compose.validate_pin("19.8", self.pin)
+    for invalid in (None, [], {"boot": digest}, {"system": digest}, {"": digest}, {"/xbl": digest},
+                    {"abl x": digest}, {12: digest}, {"abl": None}, {"abl": "a" * 63}, {"xbl": "G" * 64}):
+      with self.subTest(invalid=invalid), patch.dict(origin, other_partitions=invalid):
+        with self.assertRaisesRegex(ValueError, r"pin 19\.8: derived_from\.other_partitions"):
+          compose.validate_pin("19.8", self.pin)
+
   def test_supplicant_is_optional(self):
     pins.validate_pin("19.8", self.pin)
     del self.pin["wpa_supplicant"]
@@ -428,6 +459,7 @@ class TestFollowResolver(unittest.TestCase):
     origin['boot_hash_raw'] = hashlib.sha256(self.base).hexdigest()
     origin['boot_url'] = f'https://commadist.azureedge.net/agnosupdate/boot-{origin["boot_hash_raw"]}.img.xz'
     origin['agnos_py_blob'] = pins.git_blob_id(self.source)
+    origin['other_partitions'] = {}
     self.system_hash = origin['system_hash_raw']
     self.state['pins'] = {'19.10': self.auto}
     self.state['manual'] = {}

@@ -336,9 +336,11 @@ class PublicationTests(unittest.TestCase):
     for name, image in (('boot', wpa), ('revert', revert)):
       self.facts[name] = {'hash_raw': sha256(image), 'size': len(image)}
     publish.assembly.write_artifacts(self.verified, wpa, revert, self.facts)
+    recorded = read_json(ROOT / 'follow/replay/19.9.json')['manifest']
+    other = [p for p in recorded if p['name'] not in ('boot', 'system')]
     self.item = {'version': '19.10', 'stock_hash': sha256(self.stock), 'baseline_release': 'agnos-19.9-wpa3.3',
       'baseline_commit': 'd' * 40, 'agnos_py_blob': state['manual']['19.9']['derived_from']['agnos_py_blob'],
-      'manifest': [{'name': 'boot', 'url': f'https://commadist.azureedge.net/agnosupdate/boot-{sha256(self.stock)}.img.xz'},
+      'manifest': [*other, {'name': 'boot', 'url': f'https://commadist.azureedge.net/agnosupdate/boot-{sha256(self.stock)}.img.xz'},
                    {'name': 'system', 'hash_raw': 'e' * 64}]}
 
   def fetch(self, url, digest, size):
@@ -389,6 +391,8 @@ class PublicationTests(unittest.TestCase):
     pin = state['pins']['19.10']
     self.assertEqual(state['status']['allocated_tags'], self.initial_allocated + [self.number, self.number + 1])
     self.assertEqual(pin['tag'], self.tag)
+    self.assertEqual(pin['derived_from']['other_partitions'],
+                     {p['name']: p['hash_raw'] for p in self.item['manifest'] if p['name'] not in ('boot', 'system')})
     self.assertEqual(pin['revert']['tag'], self.revert_tag)
     self.assertEqual(len(self.published()), 1)
     self.assertTrue(self.gh.items[1]['immutable'])

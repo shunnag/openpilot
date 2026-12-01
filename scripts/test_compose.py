@@ -312,6 +312,46 @@ class TestCompose(unittest.TestCase):
         self.assertIn(f"G3: FAIL: upstream agnos.py blob changed: {oid}\n", result.stderr)
         self.assertNotIn("G3: OK", result.stdout)
 
+  def test_g2_checks_the_complete_reviewed_partition_set(self):
+    manifest = json.loads(compose.blob(self.repo, self.upstream, compose.MANIFEST))
+    reviewed = {p["name"]: p["hash_raw"] for p in manifest if p["name"] not in ("boot", "system")}
+    resolved = deepcopy(self.resolved)
+    resolved["pin"]["derived_from"]["other_partitions"] = reviewed
+    pin_file = self.work / "pin-other-partitions.json"
+    pin_file.write_text(json.dumps(resolved))
+    upstream = self.variant(compose.MANIFEST, compose.manifest_bytes(manifest[::-1]))
+    self.assertIn("other partitions match the reviewed pin", self.cli("gates.py", upstream, "--skip-download", pin_file=pin_file).stdout)
+    self.assertEqual(self.cli("compose.py", self.upstream, pin_file=pin_file).stdout.splitlines(), [self.commit, self.inputs])
+
+    changed = [dict(p, hash_raw="0" * 64) if p["name"] in ("abl", "xbl") else p for p in manifest]
+    missing = [p for p in manifest if p["name"] != "devcfg"]
+    extra = manifest + [{"name": "new_partition", "hash_raw": "e" * 64}]
+    for entries, message in ((changed, "abl, xbl"), (missing, "devcfg"), (extra, "new_partition")):
+      with self.subTest(message=message):
+        drift = self.variant(compose.MANIFEST, compose.manifest_bytes(entries))
+        result = self.cli("gates.py", drift, "--skip-download", pin_file=pin_file, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"G2: FAIL: non-boot manifest entries differ from the reviewed pin: {message}\n", result.stderr)
+    # A legacy exact pin still checks only boot and system.
+    self.assertIn("G2: OK:", self.cli("gates.py", drift, "--skip-download").stdout)
+    duplicate = manifest + [next(p for p in manifest if p["name"] == "xbl")]
+    drift = self.variant(compose.MANIFEST, compose.manifest_bytes(duplicate))
+    result = self.cli("gates.py", drift, "--skip-download", pin_file=pin_file, check=False)
+    self.assertEqual(result.returncode, 1)
+    self.assertIn("G2: FAIL: upstream manifest has duplicate partition 'xbl'", result.stderr)
+
+  def test_207_partition_review_preserves_prechange_inputs(self):
+    pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
+    resolved = {"mode": "pinned", "version": "20.7", "pin": pin}
+    # Captured at 0c6660e4f, when --apn auto with no modem override hashed compose.py itself.
+    expected = "25dc9620c1c75affa2921ec3be68ea9e89e4ebf3c739df3644169d5ad6e67f55"
+    for reviewed in (True, False):
+      with self.subTest(reviewed=reviewed):
+        if not reviewed:
+          del pin["derived_from"]["other_partitions"]
+        self.assertEqual(compose.inputs_hash("a" * 40, resolved, compose.LAUNCHER_NOPERM_PATCH, tether="apply", apn="auto",
+                                             ui_patch=compose.UI_WORKER_PATCH, tether_patch=compose.TETHER_WORKER_PATCH), expected)
+
   def test_reviewed_agnos_py_list_is_not_an_input(self):
     pin_file = self.reviewed_pin_file("pin-reviewed-inputs.json", ["c" * 40])
     self.assertEqual(self.cli("compose.py", self.upstream, pin_file=pin_file).stdout.splitlines(), [self.commit, self.inputs])
@@ -1010,6 +1050,7 @@ class TestCompose(unittest.TestCase):
     base_pin = deepcopy(self.pin)
     base_pin["derived_from"]["boot_hash_raw"] = hashlib.sha256(base_stock).hexdigest()
     base_pin["derived_from"]["boot_url"] = "https://example.invalid/base.img.xz"
+    base_pin["derived_from"]["other_partitions"] = compose.manifest_other_partitions(entries)
 
     def fake_fetch(url, digest, size):
       data = {"https://example.invalid/base.img.xz": base_stock, NEW_STOCK_URL: new_stock}[url]

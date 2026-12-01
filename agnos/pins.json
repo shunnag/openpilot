@@ -162,7 +162,14 @@
       "agnos_py_blob": "de0fb24551b38b26a916d7e6c06b1d0b6c05a2c4",
       "agnos_py_blobs_reviewed": [
         "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"
-      ]
+      ],
+      "other_partitions": {
+        "xbl": "e8acf2a9cc7f0ce84cb803bfea9477f765c0d7b4daf26048e59651b9e6a7bfbb",
+        "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
+        "abl": "29fd7ed1c012e599420764840f9f11286d34dbff4adaf102a447f06d8c5e0b35",
+        "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
+        "devcfg": "f71df3a86958c093ba3969254c4db025187eef9385427f1ade946742939b43cc"
+      }
     },
     "boot": {
       "name": "boot",
@@ -195,7 +202,14 @@
       "boot_hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
       "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
-      "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"
+      "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+      "other_partitions": {
+        "xbl": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+        "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
+        "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+        "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
+        "devcfg": "f71df3a86958c093ba3969254c4db025187eef9385427f1ade946742939b43cc"
+      }
     },
     "boot": {
       "name": "boot",

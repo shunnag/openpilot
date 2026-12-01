@@ -65,6 +65,8 @@ WORKER_COMPOSE_SHA256 = "e65e8bed2237556c44b5dc01c07f3575d6c992bd1ce82cec9f4c527
 EXPMODE_COMPOSE_SHA256 = "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0ce31a369c35"
 # Preserve 3b86d757b's identity for launcher-wpa3-noperm.patch (published nightly and nightly-chestnut).
 NOPERM_COMPOSE_SHA256 = "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421acbcdf449c"
+# Preserve 0c6660e4f's no-modem-override identity when adding pin review metadata.
+MODEM_NONE_COMPOSE_SHA256 = "ea45c17d0d115d6d38e5947c589ba89105ed996640e8ab7455a5478a18562980"
 # An AGNOS >= 20 pin may record that it ships no modem override: stock modem.py runs, the APN-auth UI is left out,
 # and the modem launcher only reports "inactive unpinned". The hashes record the stock files this was decided for.
 MODEM_NONE_KEYS = frozenset({"override", "stock_sha256", "service_sha256"})
@@ -164,6 +166,36 @@ def agnos_py_blobs(origin):
   return (origin["agnos_py_blob"], *origin.get(AGNOS_PY_REVIEWED, ()))
 
 
+def validate_other_partitions(partitions, label):
+  if not isinstance(partitions, dict):
+    raise ValueError(f"{label} must be an object mapping partition names to SHA-256 hashes")
+  for name, digest in partitions.items():
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in ("boot", "system"):
+      raise ValueError(f"{label}: invalid partition name {name!r}")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+      raise ValueError(f"{label}: {name}.hash_raw must be a SHA-256 hash")
+
+
+def manifest_other_partitions(manifest):
+  partitions = {}
+  for entry in manifest:
+    name = entry["name"]
+    if name in ("boot", "system"):
+      continue
+    if name in partitions:
+      raise ValueError(f"upstream manifest has duplicate partition {name!r}")
+    partitions[name] = entry.get("hash_raw")
+  validate_other_partitions(partitions, "upstream manifest")
+  return partitions
+
+
+def check_other_partitions(manifest, reviewed):
+  actual = manifest_other_partitions(manifest)
+  changed = sorted(name for name in actual.keys() | reviewed.keys() if actual.get(name) != reviewed.get(name))
+  if changed:
+    raise ValueError(f"non-boot manifest entries differ from the reviewed pin: {', '.join(changed)}")
+
+
 def pin_description(resolved):
   base = f" from {resolved['base']}" if resolved["mode"] == "derived" else ""
   return f"{resolved['mode']} {resolved['version']}{base}"
@@ -207,6 +239,8 @@ def validate_pin_values(pin):
       or not isinstance(boot["ondevice_hash"], str) or not re.fullmatch(r"[0-9a-f]{64}", boot["ondevice_hash"])):
     raise ValueError("boot size, flags or ondevice_hash invalid")
   origin = pin["derived_from"]
+  if "other_partitions" in origin:
+    validate_other_partitions(origin["other_partitions"], "derived_from.other_partitions")
   for key in ("boot_hash_raw", "system_hash_raw"):
     if not re.fullmatch(r"[0-9a-f]{64}", origin[key]):
       raise ValueError(f"derived_from.{key} must be a SHA-256 hash")
@@ -491,8 +525,7 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   if launcher_patch.name == LAUNCHER_NOPERM_PATCH.name:
     compose_sha256 = NOPERM_COMPOSE_SHA256
   if left_out:
-    # Only selections that did not exist before this composer hash the live file.
-    compose_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    compose_sha256 = MODEM_NONE_COMPOSE_SHA256
   inputs = {
     "upstream": upstream,
     "patches": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (launcher_patch, ui_patch)},
@@ -530,10 +563,12 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
 
 
 def identity_pin(resolved):
-  # A pin hashes as before its reviewed agnos.py list was added, so reviewing a blob never rebuilds a tree.
-  if resolved["mode"] == "native" or AGNOS_PY_REVIEWED not in resolved["pin"]["derived_from"]:
+  # The two review fields constrain publication and do not affect the composed tree.
+  if resolved["mode"] == "native":
     return resolved
-  origin = {key: value for key, value in resolved["pin"]["derived_from"].items() if key != AGNOS_PY_REVIEWED}
+  origin = resolved["pin"]["derived_from"].copy()
+  origin.pop(AGNOS_PY_REVIEWED, None)
+  origin.pop("other_partitions", None)
   return {**resolved, "pin": {**resolved["pin"], "derived_from": origin}}
 
 

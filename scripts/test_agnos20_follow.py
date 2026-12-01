@@ -49,7 +49,7 @@ class TestAgnos20Follow(unittest.TestCase):
     self.state["manual"][version]["derived_from"].update(
       boot_url=url, boot_hash_raw=hashlib.sha256(stock).hexdigest(), agnos_py_blob=self.agnos_py)
 
-  def follow_upstream(self, version, stock):
+  def follow_upstream(self, version, stock, base_version="20.7"):
     url = upstream_url(version)
     self.downloads[url] = stock
     manifest = json.loads(compose.blob(self.repo, self.modern_upstream, compose.MANIFEST))
@@ -58,6 +58,8 @@ class TestAgnos20Follow(unittest.TestCase):
         entry.update(url=url, hash_raw=hashlib.sha256(stock).hexdigest(), size=len(stock))
       elif entry["name"] == "system":
         entry["hash_raw"] = self.system_hash
+      else:
+        entry["hash_raw"] = self.state["manual"][base_version]["derived_from"]["other_partitions"][entry["name"]]
     launch = compose.blob(self.repo, self.modern_upstream, "launch_env.sh").replace(b'"20.1"', f'"{version}"'.encode())
     return self.variant_many({"launch_env.sh": launch, compose.MANIFEST: compose.manifest_bytes(manifest)},
                              self.modern_upstream)
@@ -101,6 +103,7 @@ class TestAgnos20Follow(unittest.TestCase):
       "boot_url": upstream_url("20.8"),
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
+      "other_partitions": self.real_207["derived_from"]["other_partitions"],
     })
     self.assertEqual(self.calls, [pin["derived_from"]["boot_url"], self.state["manual"]["20.7"]["derived_from"]["boot_url"]])
     self.assertEqual(self.state, original)
@@ -133,6 +136,7 @@ class TestAgnos20Follow(unittest.TestCase):
   def test_208_derived_from_206_keeps_the_206_bundle_for_both_apn_families(self):
     # When the newest pin's stock boot differs, the next equivalent base is 20.6 and its modem bundle carries over.
     self.set_base_stock("20.7", mutate(self.base, PAGE + 12))
+    self.future_upstream = self.follow_upstream("20.8", self.base, "20.6")
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     self.assertEqual(stdout, "PIN: OK: derived 20.8 from 20.6\n")
@@ -148,6 +152,7 @@ class TestAgnos20Follow(unittest.TestCase):
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
       "agnos_py_blobs_reviewed": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"],
+      "other_partitions": self.real_pin["derived_from"]["other_partitions"],
     })
     self.assertEqual(self.real_pin["derived_from"]["agnos_py_blobs_reviewed"], ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"])
     self.assertEqual(self.calls, [upstream_url("20.8")] + [self.state["manual"][version]["derived_from"]["boot_url"]
@@ -199,6 +204,17 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertNotIn("PIN: OK:", stderr)
     self.assertFalse(output.exists())
 
+  def test_same_kernel_with_different_bootloaders_holds_in_all_modes(self):
+    # Both bases have an equivalent kernel. The first match (20.7) reviewed different bootloaders.
+    upstream = self.follow_upstream("20.8", self.base, "20.6")
+    for mode in fs.MODES:
+      with self.subTest(mode=mode):
+        rc, stdout, stderr, output = self.resolve_cli(mode, upstream)
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr, "PIN: FAIL: non-boot manifest entries differ from the reviewed pin: abl, xbl\n")
+        self.assertFalse(output.exists())
+
   def test_20x_derived_base_selection_is_numeric_and_requires_equivalent_boot(self):
     self.assertEqual(sorted(("20.2", "20.10", "20.1"), key=pins.version_key), ["20.1", "20.2", "20.10"])
     for version in ("20.10", "20.11"):
@@ -206,7 +222,9 @@ class TestAgnos20Follow(unittest.TestCase):
       self.set_base_stock(version, self.base)
     changed = mutate(self.base, PAGE + 12)
     self.set_base_stock("20.11", changed)
-    upstream = self.follow_upstream("20.12", self.base)
+    # Give the older synthetic bases a partition review for this selection test.
+    for pin in self.state["manual"].values():
+      pin["derived_from"].setdefault("other_partitions", self.real_pin["derived_from"]["other_partitions"])
     for expected, compared in (("20.10", ("20.11", "20.10")),
                                ("20.7", ("20.11", "20.10", "20.7")),
                                ("20.6", ("20.11", "20.10", "20.7", "20.6")),
@@ -215,6 +233,7 @@ class TestAgnos20Follow(unittest.TestCase):
                                ("20.1", ("20.11", "20.10", "20.7", "20.6", "20.5", "20.2", "20.1"))):
       with self.subTest(base=expected):
         self.calls.clear()
+        upstream = self.follow_upstream("20.12", self.base, expected)
         resolved = pins.resolve(lambda name: compose.blob(self.repo, upstream, name), self.state["manual"], self.fetch,
                                 state=self.state, mode="off", branch="nightly")
         self.assertEqual((resolved["mode"], resolved["version"], resolved["base"]), ("derived", "20.12", expected))

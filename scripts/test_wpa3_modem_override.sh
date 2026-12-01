@@ -191,6 +191,18 @@ for guard in unpinned missing-file stock-hash service-hash override-hash; do
   no_bind
 done
 
+# A pin without a modem override (AGNOS 20.7) ships all three values empty: only the state is written.
+reset_case
+export WPA3_MODEM_STOCK_SHA256="" WPA3_MODEM_SERVICE_SHA256="" WPA3_MODEM_SHA256=""
+run_override
+state_is inactive unpinned
+no_bind
+not_called 'systemctl|'
+[ ! -e "$WPA3_MODEM_DROPIN_DIR" ] || fail 'empty pins created a drop-in'
+[ ! -e "$WPA3_MODEM_FAILED" ] || fail 'empty pins recorded a failure'
+[ "$(cat "$WPA3_MODEM_SYS")" = '# stock modem' ] || fail 'empty pins changed stock modem.py'
+printf 'PASS: empty pins -> inactive unpinned, stock untouched\n'
+
 for count in 1 2 3 4; do
   reset_case
   for ((i=0; i<count; i++)); do printf '%s signal\n' "$WPA3_MODEM_SHA256" >> "$WPA3_MODEM_FAILED"; done

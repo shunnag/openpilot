@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline APN candidate, bundle and input-identity checks across #39193."""
+from copy import deepcopy
 import hashlib
 import json
 import re
@@ -133,13 +134,13 @@ class TestApnRaylibNb(unittest.TestCase):
     worker = self.worker_variant(snd)
     expmode = compose.APN_RELEASE_EXPMODE_PATCH
     noperm = self.noperm_variant(upstream)
-    # Worker trees are frozen at fe9cfa498 for the older APN forms, and since launcher-wpa3-noperm.patch the expmode form
-    # is frozen at 47cddaad1; only the noperm launcher hashes the live composer, with any UI or APN form.
+    # Worker trees are frozen at fe9cfa498 for the older APN forms, the expmode form at 47cddaad1 and the noperm launcher
+    # at 3b86d757b, with any UI or APN form. Only a pin without a modem override (APN UI left out) hashes the live composer.
     for base, ui_patch, apn_patches, sensitive in ((upstream, compose.UI_PATCH, (old, nb), False), (snd, compose.UI_PATCH, (old, nb), False),
                                                    (worker, compose.UI_WORKER_PATCH, (old, nb), False),
                                                    (snd, compose.UI_PATCH, (expmode,), False), (worker, compose.UI_WORKER_PATCH, (expmode,), False),
-                                                   (noperm, compose.UI_PATCH, (old, nb, expmode), True),
-                                                   (self.worker_variant(noperm), compose.UI_WORKER_PATCH, (old, nb, expmode), True)):
+                                                   (noperm, compose.UI_PATCH, (old, nb, expmode), False),
+                                                   (self.worker_variant(noperm), compose.UI_WORKER_PATCH, (old, nb, expmode), False)):
       with self.subTest(base=base, ui=ui_patch.name, apn=[p.name for p in apn_patches]):
         launcher = compose.select_launcher_patch(self.repo, base)
         with compose.temporary_index(self.repo, base) as (env, _):
@@ -162,6 +163,23 @@ class TestApnRaylibNb(unittest.TestCase):
     # git show 47cddaad1:scripts/compose.py | shasum -a 256
     self.assertEqual(compose.EXPMODE_COMPOSE_SHA256, "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0ce31a369c35")
     self.assertNotEqual(compose.EXPMODE_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
+    # git show 3b86d757b:scripts/compose.py | shasum -a 256
+    self.assertEqual(compose.NOPERM_COMPOSE_SHA256, "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421acbcdf449c")
+    self.assertNotEqual(compose.NOPERM_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
+    # The new selection, an AGNOS >= 20 pin without a modem override, hashes the live composer on every launcher form.
+    none = deepcopy(resolved)
+    none["pin"]["modem"] = {"override": "none", "stock_sha256": "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1",
+                            "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"}
+    for base in (upstream, snd, noperm, self.worker_variant(noperm)):
+      with self.subTest(left_out=compose.select_launcher_patch(self.repo, base).name):
+        launcher = compose.select_launcher_patch(self.repo, base)
+        before = compose.inputs_hash(base, none, launcher, apn="auto")
+        with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
+          self.assertNotEqual(compose.inputs_hash(base, none, launcher, apn="auto"), before)
+        # --apn off on the same pin is not the new selection.
+        off = compose.inputs_hash(base, none, launcher)
+        with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
+          self.assertEqual(compose.inputs_hash(base, none, launcher), off)
 
   def test_published_release_identity_is_unchanged(self):
     # comma's release-mici-staging and release-tizi-staging 52b2b6265 (0.11.3), published by 47cddaad1 as be538ea5b.

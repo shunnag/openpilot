@@ -30,11 +30,23 @@ STOCK_205_REFERENCE = ROOT / "follow/reference/agnos20.5/modem.py"
 MODEM_206 = ROOT / "userspace/modem/agnos-20.6/modem.py"
 STOCK_206_SHA256 = "71b602d872b978781add8d50894f4904fbca757058f9cfeb505f7a9000add5b4"
 STOCK_206_REFERENCE = ROOT / "follow/reference/agnos20.6/modem.py"
+# AGNOS 20.7 stock modem.py from system c41b3d24 (agnos-builder c467c5e2, #769): no pppd; the modem brings data up
+# itself on its USB Ethernet (qcautoconnect, wwan0). The 20.7 pin ships no override for it.
+STOCK_207_SHA256 = "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1"
+STOCK_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.py"
+APN_UI_FILES = ("openpilot/common/hardware/comma/apn_auth_store.py", "openpilot/selfdrive/ui/lib/modem_status.py",
+                "openpilot/system/ui/widgets/modem_status_dialog.py")
+LEFT_OUT_G9 = ("pins no modem override: no APN-auth UI or wpa3/modem.py; "
+               "the modem launcher has empty pins (inactive unpinned)\n")
 
 
 def modem_pin():
   return {"path": str(MODEM.relative_to(ROOT)), "sha256": hashlib.sha256(MODEM.read_bytes()).hexdigest(),
           "stock_sha256": STOCK_SHA256, "service_sha256": SERVICE_SHA256}
+
+
+def modem_none_pin():
+  return {"override": "none", "stock_sha256": STOCK_207_SHA256, "service_sha256": SERVICE_SHA256}
 
 
 class TestModemPin(unittest.TestCase):
@@ -63,6 +75,32 @@ class TestModemPin(unittest.TestCase):
       link.symlink_to("/private/tmp")
       with self.assertRaisesRegex(ValueError, "stay inside the repo"):
         compose.validate_modem({**modem_pin(), "path": str((link / "modem.py").relative_to(ROOT))})
+
+  def test_override_none_form_is_strict(self):
+    pin = json.loads((ROOT / "agnos/pins.json").read_text())["19.9"]
+    compose.validate_pin("20.7", {**pin, "modem": modem_none_pin()})
+    self.assertTrue(compose.modem_override_none({"modem": modem_none_pin()}))
+    for value in (modem_pin(), None, []):
+      self.assertFalse(compose.modem_override_none({"modem": value}))
+    self.assertFalse(compose.modem_override_none({}))
+    reason = "without an override must be exactly"
+    for value in ({**modem_none_pin(), "override": "None"}, {**modem_none_pin(), "override": None},
+                  {**modem_none_pin(), "override": ""}, {"override": "none"},
+                  {"override": "none", "stock_sha256": STOCK_207_SHA256},
+                  {**modem_none_pin(), "path": modem_pin()["path"]}, {**modem_pin(), "override": "none"}):
+      with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+        compose.validate_pin("20.7", {**pin, "modem": value})
+    for key in ("stock_sha256", "service_sha256"):
+      for value in (None, 3, "", "g" * 64, "f" * 63, "f" * 64 + "\n"):
+        with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"modem.{key}.*SHA-256"):
+          compose.validate_pin("20.7", {**pin, "modem": {**modem_none_pin(), key: value}})
+    # Native resolved pins accept the same object; nothing can read an override file from it.
+    compose.validate_modem(modem_none_pin())
+    with self.assertRaisesRegex(ValueError, "pin ships no modem override"):
+      compose.modem_source({"modem": modem_none_pin()})
+    # A missing modem block is still not a decision: AGNOS >= 20 APN auto keeps failing closed.
+    with self.assertRaisesRegex(ValueError, "requires a pinned modem override"):
+      compose.modem_source({})
 
   def test_hash_and_fixed_import_allowlist(self):
     self.assertEqual(compose.modem_source({"modem": modem_pin()}), MODEM.read_bytes())
@@ -232,6 +270,169 @@ class TestAgnos20Compose(unittest.TestCase):
                                                          pin["wpa_supplicant"]["stock_sha256"]))
         self.assertEqual(compose.modem_values(launch), (STOCK_206_SHA256, SERVICE_SHA256, pin["modem"]["sha256"]))
         compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+
+  def test_pin_without_override_leaves_out_apn_ui_for_both_families(self):
+    fixture, resolved = self.modern_fixture()
+    resolved["pin"]["modem"] = modem_none_pin()
+    pin_file = self.work / "modem-none.json"
+    pin_file.write_text(json.dumps(resolved))
+    self.assertTrue(compose.apn_ui_left_out(resolved, "auto"))
+    self.assertFalse(compose.apn_ui_left_out(resolved, "off"))
+    older = deepcopy(resolved)
+    older["version"] = "19.9"
+    self.assertFalse(compose.apn_ui_left_out(older, "auto"))
+    for base in (fixture, self.noperm_variant(fixture)):
+      trees, family_inputs = set(), set()
+      for family in ("nightly", "release"):
+        with self.subTest(launcher=compose.select_launcher_patch(self.repo, base).name, family=family):
+          commit, inputs = compose.compose(self.repo, base, resolved, tether="apply", apn="auto", apn_family=family)
+          self.assertEqual(inputs, compose.compose_inputs(self.repo, base, resolved, tether="apply", apn="auto", apn_family=family))
+          trees.add(compose.git(self.repo, "rev-parse", commit + "^{tree}").decode().strip())
+          family_inputs.add(inputs)
+          for path in (*APN_UI_FILES, compose.MODEM_PATH):
+            self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", path), path)
+          launch = compose.blob(self.repo, commit, "launch_env.sh")
+          self.assertEqual(compose.modem_values(launch, empty=True), ("", "", ""))
+          with self.assertRaisesRegex(ValueError, "exactly one literal WPA3_MODEM_STOCK_SHA256"):
+            compose.modem_values(launch)
+          compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+          with compose.temporary_index(self.repo, commit) as (env, _):
+            compose.git(self.repo, "apply", "--cached", "--reverse", "--check", "--include=launch_chffrplus.sh",
+                        str(compose.MODEM_LAUNCHER_PATCH), env=env)
+          message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
+          self.assertIn("WPA3-Tethering-Patch: applied\nWPA3-APN-Patch: off (AGNOS 20.1 pins no modem override)\n", message)
+          # --apn off adds no modem launcher, so its tree and inputs differ only by that launcher and its empty values.
+          off, off_inputs = compose.compose(self.repo, base, resolved, tether="apply", apn_family=family)
+          self.assertNotEqual(off_inputs, inputs)
+          self.assertNotIn(b"wpa3_modem_override", compose.blob(self.repo, off, "launch_chffrplus.sh"))
+          self.assertEqual(compose.git(self.repo, "diff-tree", "--name-only", "-r", off, commit).decode().split(),
+                           ["launch_chffrplus.sh", "launch_env.sh"])
+          result = self.cli("gates.py", base, "--skip-download", "--tether", "apply", "--apn", "auto", "--apn-family", family,
+                            pin_file=pin_file)
+          self.assertIn("G5: SKIP: APN-auth UI left out: AGNOS 20.1 pins no modem override\n", result.stdout)
+          self.assertIn("G9: OK: AGNOS 20.1 " + LEFT_OUT_G9, result.stdout)
+          self.assertNotIn("APN patch", result.stdout)
+          self.assertEqual(self.cli("compose.py", base, "--tether", "apply", "--apn", "auto", "--apn-family", family,
+                                    pin_file=pin_file).stdout.split(), [commit, inputs])
+      # Both families get the same tree; the family stays in the inputs.
+      self.assertEqual(len(trees), 1)
+      self.assertEqual(len(family_inputs), 2)
+    # The launcher only writes the state: run it with the empty values compose ships.
+    launcher = self.work / "modem-none-launcher.sh"
+    launcher.write_bytes(compose.blob(self.repo, commit, "launch_chffrplus.sh"))
+    result = subprocess.run(["bash", str(ROOT / "scripts/test_wpa3_modem_override.sh"), str(launcher), str(self.work)],
+                            text=True, capture_output=True, timeout=60)
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    self.assertIn("PASS: empty pins -> inactive unpinned, stock untouched", result.stdout)
+
+  def test_pin_without_override_rejects_a_shipped_ui_or_override(self):
+    upstream, resolved = self.modern_fixture()
+    full, _ = compose.compose(self.repo, upstream, resolved, apn="auto")
+    none = deepcopy(resolved)
+    none["pin"]["modem"] = modem_none_pin()
+    commit, _ = compose.compose(self.repo, upstream, none, apn="auto")
+    # The full bundle of a pin with an override fails the absence checks of a pin without one.
+    with self.assertRaisesRegex(ValueError, "AGNOS 20.1 pins no modem override; the APN-auth UI must not ship"):
+      compose.check_modem_bundle(self.repo, full, none)
+    with compose.temporary_index(self.repo, commit) as (env, _):
+      compose.put_blob(self.repo, env, compose.MODEM_PATH, MODEM.read_bytes(), mode="100644")
+      tree = compose.git(self.repo, "write-tree", env=env).decode().strip()
+    with self.assertRaisesRegex(ValueError, "pins no modem override; wpa3/modem.py must not ship"):
+      compose.check_modem_bundle(self.repo, tree, none)
+    # With APN auto the launcher must be there, with exactly the three empty values.
+    off, _ = compose.compose(self.repo, upstream, none)
+    compose.check_modem_bundle(self.repo, off, none)
+    with self.assertRaisesRegex(ValueError, "requires launcher-modem patch"):
+      compose.check_modem_bundle(self.repo, off, none, required=True)
+    with compose.temporary_index(self.repo, commit) as (env, _):
+      launch = compose.blob(self.repo, commit, "launch_env.sh")
+      compose.put_blob(self.repo, env, "launch_env.sh",
+                       launch.replace(b'WPA3_MODEM_SHA256=""', f'WPA3_MODEM_SHA256="{modem_pin()["sha256"]}"'.encode()))
+      tree = compose.git(self.repo, "write-tree", env=env).decode().strip()
+    with self.assertRaisesRegex(ValueError, "exactly one empty WPA3_MODEM_SHA256"):
+      compose.check_modem_bundle(self.repo, tree, none, required=True)
+
+  def real_207_fixture(self, pin):
+    # The fixture's agnos.py is not #39488's blob 124f74ef: the real head passes G3 in the follow run, not offline.
+    upstream, _ = self.modern_fixture()
+    agnos_py = compose.git(self.repo, "rev-parse", f"{upstream}:{compose.AGNOS_PY}").decode().strip()
+    pin = deepcopy(pin)
+    pin["derived_from"]["agnos_py_blob"] = agnos_py
+    manifest = json.loads(compose.blob(self.repo, upstream, compose.MANIFEST))
+    for entry in manifest:
+      if entry["name"] in ("boot", "system"):
+        entry["hash_raw"] = pin["derived_from"][f'{entry["name"]}_hash_raw']
+    launch = compose.blob(self.repo, upstream, "launch_env.sh").replace(b'"20.1"', b'"20.7"')
+    upstream = self.noperm_variant(self.variant_many({"launch_env.sh": launch, compose.MANIFEST: compose.manifest_bytes(manifest)},
+                                                     upstream))
+    return upstream, {"mode": "pinned", "version": "20.7", "pin": pin}
+
+  def test_real_207_pin_g2_hashes_and_g8_probe(self):
+    pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
+    self.assertEqual(pin["derived_from"], {
+      "boot_hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
+      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
+      "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
+      "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+    })
+    upstream, resolved = self.real_207_fixture(pin)
+    pin_file = self.work / "real-20.7-pin.json"
+    pin_file.write_text(json.dumps(resolved))
+    result = self.cli("gates.py", upstream, "--skip-download", pin_file=pin_file)
+    self.assertIn("G2: OK: stock boot/system hashes match derived_from", result.stdout)
+    self.assertIn("G8: WARN: probed stock wpa_supplicant and override agree", result.stdout)
+    self.assertNotIn("has not been probed", result.stdout + result.stderr)
+    manifest = json.loads(compose.blob(self.repo, upstream, compose.MANIFEST))
+    for name in ("boot", "system"):
+      changed = deepcopy(manifest)
+      next(entry for entry in changed if entry["name"] == name)["hash_raw"] = "0" * 64
+      drift = self.variant_many({compose.MANIFEST: json.dumps(changed).encode()}, upstream)
+      with self.subTest(partition=name):
+        result = self.cli("gates.py", drift, "--skip-download", pin_file=pin_file, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"G2: FAIL: upstream {name}.hash_raw differs from derived_from ({pin['derived_from'][f'{name}_hash_raw']})",
+                      result.stderr)
+
+  def test_real_207_pin_ships_no_override_and_no_apn_ui(self):
+    pins = json.loads((ROOT / "agnos/pins.json").read_text())
+    pin = pins["20.7"]
+    self.assertEqual((pin["tag"], pin["release_tag"]), ("wpa3.sae=8", "agnos-20.7-wpa3.8"))
+    self.assertEqual(pin["modem"], modem_none_pin())
+    self.assertEqual(hashlib.sha256(STOCK_207_REFERENCE.read_bytes()).hexdigest(), pin["modem"]["stock_sha256"])
+    self.assertEqual(hashlib.sha256((ROOT / "follow/reference/agnos20/modem.service").read_bytes()).hexdigest(),
+                     pin["modem"]["service_sha256"])
+    # Why there is no override yet: stock 20.7 has no pppd and no APN authentication for a fork hunk to hook into.
+    stock = STOCK_207_REFERENCE.read_text()
+    for absent in ("pppd", "PPP_PORT", "CGAUTH", "QICSGP", '"registration"'):
+      self.assertNotIn(absent, stock)
+    for present in ('\'"qcautoconnect"\': "1"', 'IFACE = "wwan0"', 'self._read_param("GsmApn")'):
+      self.assertIn(present, stock)
+    # Only the stock modem.py changed: the supplicant and modem.service are those of 20.6.
+    self.assertEqual(pin["wpa_supplicant"], pins["20.6"]["wpa_supplicant"])
+    self.assertEqual(pin["modem"]["service_sha256"], pins["20.6"]["modem"]["service_sha256"])
+    upstream, resolved = self.real_207_fixture(pin)
+    pin_file = self.work / "real-20.7-modem.json"
+    pin_file.write_text(json.dumps(resolved))
+    for family in ("nightly", "release"):
+      with self.subTest(family=family):
+        result = self.cli("gates.py", upstream, "--skip-download", "--tether", "apply", "--apn", "auto",
+                          "--apn-family", family, pin_file=pin_file)
+        self.assertIn("G3: OK: agnos.py blob matches and launcher patch launcher-wpa3-noperm.patch applies\n", result.stdout)
+        self.assertIn("G5: SKIP: APN-auth UI left out: AGNOS 20.7 pins no modem override\n", result.stdout)
+        self.assertIn("G9: OK: AGNOS 20.7 " + LEFT_OUT_G9, result.stdout)
+        commit, _ = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto", apn_family=family)
+        for path in (*APN_UI_FILES, compose.MODEM_PATH):
+          self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", path), path)
+        launch = compose.blob(self.repo, commit, "launch_env.sh")
+        self.assertEqual(compose.launch_values(launch), ("20.7", "wpa3.sae=8", pin["boot"]["hash_raw"],
+                                                         pin["wpa_supplicant"]["stock_sha256"]))
+        self.assertEqual(compose.modem_values(launch, empty=True), ("", "", ""))
+        compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+        message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
+        self.assertIn("WPA3-AGNOS: agnos-20.7-wpa3.8\nWPA3-Pin: pinned 20.7\n", message)
+        self.assertIn("WPA3-APN-Patch: off (AGNOS 20.7 pins no modem override)\n", message)
+        manifest = json.loads(compose.blob(self.repo, commit, compose.MANIFEST))
+        self.assertEqual(next(entry for entry in manifest if entry["name"] == "boot"), pin["boot"])
 
   def check_real_pin_g2_hashes_and_g8_probe(self, version, expected):
     upstream, _ = self.modern_fixture()

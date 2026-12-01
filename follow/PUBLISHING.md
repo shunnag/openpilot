@@ -118,8 +118,10 @@ form applied to nightly. `launcher-wpa3-noperm.patch` is
 and removed lines and the `launch_env.sh` and `updated.py` sections are
 byte-identical. Exactly one launcher form must apply. The selections that
 existed before keep their frozen composer digests, so the published
-release-*-staging commit `be538ea5b` keeps its identity; only trees that take
-the noperm form hash the current `compose.py`.
+release-*-staging commit `be538ea5b` keeps its identity. The noperm form itself
+is frozen at 3b86d757b's `7b090469…` (`NOPERM_COMPOSE_SHA256`), so the published
+`nightly` and `nightly-chestnut` (`8ca13de41`, `93e23e97a`) keep theirs; only
+a pin without a modem override (AGNOS 20.7, see below) hashes the current `compose.py`.
 
 ## UI patch forms
 
@@ -136,8 +138,9 @@ Trees that take `ui-wpa3.patch` keep their frozen composer digest (snd launcher
 with a raylib_nb APN form: 5d8835bd7's `007dd695…`), so their commits and
 WPA3-Inputs are unchanged. The #39339 forms (this one and
 `tethering-nat-worker.patch`) are frozen at fe9cfa498's `e65e8bed…`,
-`apn-auth-release-agnos20-nb-expmode.patch` at 47cddaad1's `a5816cef…`; only
-`launcher-wpa3-noperm.patch` hashes the current `compose.py`.
+`apn-auth-release-agnos20-nb-expmode.patch` at 47cddaad1's `a5816cef…` and
+`launcher-wpa3-noperm.patch` at 3b86d757b's `7b090469…`; only an AGNOS >= 20 pin
+without a modem override hashes the current `compose.py`.
 The worker form was run on one comma four on 2026-11-15: the Wi-Fi settings listed networks
 and connected.
 
@@ -263,6 +266,14 @@ AGNOS 20 (`51d33446…`) was withdrawn upstream because it had no display.
 In follow mode `off`, a same-boot AGNOS 20.x publishes as derived from the newest pin with an equivalent stock boot
 (20.6 for comma's 20.6 kernel, 20.5 for the 20.5 kernel, 20.2 for the 20.2/20.3 kernel); an unprobed system only warns at G8.
 A stock boot kernel change holds publication until a new WPA3 kernel is built and pinned.
+The `20.7` entry (openpilot #39488, a draft) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
+stock boot `7f0efff9…` and stock system `c41b3d24…` (agnos-builder `c467c5e2`), with its supplicant probe and tag 8 in allocated_tags.
+20.7 also brings a new XBL (`9fff4cdb…`) and ABL (`c8270604…`); pins record only boot and system.
+Its `agnos_py_blob` is `124f74ef…`, the blob the 20.6 pin lists as reviewed.
+A 20.7 tree holds at G4 until the `agnos-20.7-wpa3.8` release has the boot asset.
+It is NOT device-tested, so `device_tested` has no `agnos-20.7-wpa3.8` entry.
+Its `modem` object records that 20.7 ships no override (below), so a 20.7 tree has no APN-auth UI.
+A same-boot AGNOS after 20.7 derives from it and keeps that decision.
 
 Its optional `modem` object sits alongside `wpa_supplicant`:
 
@@ -294,6 +305,30 @@ Never edit an override file in place: pins hash it.
 No gate compares `stock_sha256` with the system image. If a same-boot AGNOS changes the stock
 `modem.py`, the derived pin keeps its base's `modem` block, and the launcher leaves the override
 inactive (`inactive stock-hash`) until a matching override is pinned.
+
+A pin can instead record that its AGNOS ships no override:
+
+```json
+"modem": {
+  "override": "none",
+  "stock_sha256": "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1",
+  "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"
+}
+```
+
+Pin 20.7 uses it. comma's 20.7 `modem.py` (`3d4197b2…`, agnos-builder #769) has no pppd: the modem brings
+data up by itself on its USB Ethernet (`usbnet` and `qcautoconnect`, `wwan0`) and `modem.py` only configures
+it, with no APN authentication. Until the fork's APN authentication is redesigned for that, `--apn auto` with
+such a pin applies `launcher-modem-agnos20.patch` with `WPA3_MODEM_SHA256`, `WPA3_MODEM_STOCK_SHA256` and
+`WPA3_MODEM_SERVICE_SHA256` empty, and no APN patch and no `wpa3/modem.py`. The launcher leaves comma's
+`modem.py` running and writes `inactive unpinned` to `/run/wpa3_modem_state`. G5 reports
+`SKIP: APN-auth UI left out`, G9 checks that neither the APN UI nor `wpa3/modem.py` is in the tree and that the
+launcher addition is complete with the three values empty, and the commit says
+`WPA3-APN-Patch: off (AGNOS <version> pins no modem override)`. The two hashes are the reviewed stock files
+(`follow/reference/agnos20.7/modem.py` and `follow/reference/agnos20/modem.service`); nothing compares them
+with the device. The object must have exactly these three keys. A pin without any `modem` object still holds
+at G9. This selection did not exist before, so its inputs hash the current composer; the noperm launcher's
+digest is frozen at `3b86d757b` (`NOPERM_COMPOSE_SHA256`) so that the published 20.6 trees keep their identity.
 
 All three digests must be 64 lowercase hex characters and the path must resolve
 to a file inside this repository. The override digest also covers its inline

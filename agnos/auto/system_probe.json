@@ -41,6 +41,13 @@
     "probed_by": "system_probe.py v1",
     "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
   },
+  "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e": {
+    "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
+    "dpkg_version": "2:2.10-21ubuntu0.4",
+    "kernel_modules_present": false,
+    "probed_by": "system_probe.py v1",
+    "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+  },
   "ec939431c59751372e34d669fce1b08494b391019534b5d7f690b87991ea159e": {
     "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
     "dpkg_version": "2:2.10-21ubuntu0.4",

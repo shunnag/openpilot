@@ -8,7 +8,7 @@ import sys
 
 from boot_download import fetch_boot
 from compose import AGNOS_PY, MANIFEST, apply_tether, apply_ui, blob, error_text, git, launch_values, load_pin, resolve_commit, select_apn_patch, select_launcher_patch, supplicant_files, temporary_index
-from compose import agnos20, agnos_py_blobs, apply_modem_bundle, check_modem_bundle, select_tether_patch, select_ui_patch
+from compose import agnos20, agnos_py_blobs, apn_ui_left_out, apply_modem_bundle, check_modem_bundle, select_tether_patch, select_ui_patch
 from follow_state import load, mode_value, resolve_supplicant
 
 
@@ -93,7 +93,10 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
         tether_patch = select_tether_patch(repo, env)
         apply_tether(repo, env)
         print(f"G5: OK: tethering patch {tether_patch.name} applies cleanly", flush=True)
-      if apn == "auto":
+      left_out = apn_ui_left_out(resolved, apn)
+      if left_out:
+        print(f"G5: SKIP: APN-auth UI left out: AGNOS {version} pins no modem override", flush=True)
+      elif apn == "auto":
         apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family)
         print(f"G5: OK: APN patch {apn_patch.name} applies cleanly", flush=True)
       if agnos20(version):
@@ -101,10 +104,15 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
         git(repo, "apply", "--cached", "--whitespace=error", str(launcher_patch), env=env)
         if apn == "auto":
           apply_modem_bundle(repo, env, resolved)
-          git(repo, "apply", "--cached", "--whitespace=error", str(apn_patch), env=env)
+          if not left_out:
+            git(repo, "apply", "--cached", "--whitespace=error", str(apn_patch), env=env)
         check_modem_bundle(repo, git(repo, "write-tree", env=env).decode().strip(), resolved, required=apn == "auto")
-        print("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified" if apn == "auto"
-              else "G9: OK: no unbundled AGNOS-20 APN UI", flush=True)
+        if left_out:
+          print(f"G9: OK: AGNOS {version} pins no modem override: no APN-auth UI or wpa3/modem.py; "
+                "the modem launcher has empty pins (inactive unpinned)", flush=True)
+        else:
+          print("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified" if apn == "auto"
+                else "G9: OK: no unbundled AGNOS-20 APN UI", flush=True)
 
     gate = "G6"
     if native:

@@ -94,6 +94,27 @@ class TestResolver(unittest.TestCase):
   def test_repository_206_pin_cli_and_probe(self):
     self.check_repository_pin_cli_and_probe("20.6")
 
+  def test_repository_207_pin_cli_and_probe(self):
+    self.check_repository_pin_cli_and_probe("20.7")
+
+  def test_repository_207_pin_names_its_own_release_asset_and_tag(self):
+    # Checked from the pin itself, so filling in the built boot image changes only agnos/pins.json.
+    repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
+    status = json.loads((compose.ROOT / "agnos/auto/status.json").read_text())
+    pin = repository["20.7"]
+    compose.validate_pin("20.7", pin)
+    self.assertEqual((pin["tag"], pin["release_tag"]), ("wpa3.sae=8", "agnos-20.7-wpa3.8"))
+    self.assertIn(8, status["allocated_tags"])
+    boot = pin["boot"]
+    self.assertEqual(boot["hash"], boot["hash_raw"])
+    self.assertEqual(boot["url"], "https://github.com/shunnag/openpilot/releases/download/agnos-20.7-wpa3.8/boot-"
+                     + boot["hash_raw"] + ".img.xz")
+    for version, other in repository.items():
+      if version != "20.7":
+        self.assertNotEqual(other["boot"]["hash_raw"], boot["hash_raw"], version)
+        self.assertNotEqual(other["tag"], pin["tag"], version)
+    self.assertNotIn(compose.AGNOS_PY_REVIEWED, pin["derived_from"])
+
   def check_repository_pin_cli_and_probe(self, version):
     self.version = version
     self.pins = json.loads((compose.ROOT / "agnos/pins.json").read_text())
@@ -301,14 +322,14 @@ class TestResolver(unittest.TestCase):
           self.resolve()
         self.assertEqual(self.calls, [])
     with tempfile.TemporaryDirectory() as directory:
-      self.version = "20.7"  # not pinned in agnos/pins.json, so the CLI reads the upstream manifest
+      self.version = "20.8"  # not pinned in agnos/pins.json, so the CLI reads the upstream manifest
       self.manifest[0]["url"] = "https://192.168.1.1/boot.img.xz"
       args = ["pins.py", "--repo", "unused.git", "--upstream", "upstream", "--out", str(Path(directory) / "pin.json")]
       stderr = io.StringIO()
       with patch("sys.argv", args), patch("pins.resolve_commit", return_value="upstream"), \
            patch("pins.fetch_boot", self.fetch), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
         self.assertEqual(pins.main(), 1)
-      self.assertIn("PIN: FAIL: upstream AGNOS 20.7 boot URL refused", stderr.getvalue())
+      self.assertIn("PIN: FAIL: upstream AGNOS 20.8 boot URL refused", stderr.getvalue())
       self.assertEqual(self.calls, [])
 
   def test_download_failure_holds(self):

@@ -63,6 +63,11 @@ SND_COMPOSE_SHA256 = "007dd6955da3037054ee86464a4b68554c0dc0ad7420b5b77004b2c325
 WORKER_COMPOSE_SHA256 = "e65e8bed2237556c44b5dc01c07f3575d6c992bd1ce82cec9f4c5277295bfecd"
 # Preserve 47cddaad1's identity for apn-auth-release-agnos20-nb-expmode.patch (published release-*-staging).
 EXPMODE_COMPOSE_SHA256 = "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0ce31a369c35"
+# Preserve 3b86d757b's identity for launcher-wpa3-noperm.patch (published nightly and nightly-chestnut).
+NOPERM_COMPOSE_SHA256 = "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421acbcdf449c"
+# An AGNOS >= 20 pin may record that it ships no modem override: stock modem.py runs, the APN-auth UI is left out,
+# and the modem launcher only reports "inactive unpinned". The hashes record the stock files this was decided for.
+MODEM_NONE_KEYS = frozenset({"override", "stock_sha256", "service_sha256"})
 TETHER_ALLOWED = {"openpilot/system/ui/lib/tests/test_tethering_nat.py"}
 APN_ALLOWED = {
   "openpilot/common/hardware/comma/apn_auth_store.py",
@@ -299,6 +304,13 @@ def agnos20(version):
 def validate_modem(modem):
   if not isinstance(modem, dict):
     raise ValueError("modem must be an object")
+  if "override" in modem:
+    if set(modem) != MODEM_NONE_KEYS or modem["override"] != "none":
+      raise ValueError('a modem object without an override must be exactly {"override": "none", "stock_sha256", "service_sha256"}')
+    for key in ("stock_sha256", "service_sha256"):
+      if not isinstance(modem[key], str) or not re.fullmatch(r"[0-9a-f]{64}", modem[key]):
+        raise ValueError(f"modem.{key} must be a SHA-256 hash")
+    return
   keys = {"path", "sha256", "stock_sha256", "service_sha256"}
   for key in sorted(keys):
     if key not in modem:
@@ -311,11 +323,28 @@ def validate_modem(modem):
   repo_path(modem["path"])
 
 
+def modem_override_none(pin):
+  """True when the pin records that this AGNOS ships no modem override ({"override": "none", ...})."""
+  return isinstance(pin.get("modem"), dict) and "override" in pin["modem"]
+
+
+def apn_ui_left_out(resolved, apn):
+  """--apn auto on AGNOS >= 20 with a pin that ships no modem override: no APN-auth UI and no wpa3/modem.py.
+
+  compose, --inputs-only and gates all take this decision here. The modem launcher patch is still applied, with
+  empty pin values, so the launcher leaves stock modem.py running and reports "inactive unpinned".
+  """
+  pin = resolved if resolved["mode"] == "native" else resolved["pin"]
+  return apn == "auto" and agnos20(resolved["version"]) and modem_override_none(pin)
+
+
 def modem_source(pin):
   if "modem" not in pin:
     raise ValueError("AGNOS >= 20 APN auto requires a pinned modem override")
   modem = pin["modem"]
   validate_modem(modem)
+  if modem_override_none(pin):
+    raise ValueError("pin ships no modem override")
   data = repo_path(modem["path"]).read_bytes()
   if hashlib.sha256(data).hexdigest() != modem["sha256"]:
     raise ValueError("modem SHA-256 differs from pin")
@@ -331,51 +360,68 @@ def modem_source(pin):
   return data
 
 
-def modem_values(script):
+def modem_values(script, empty=False):
   values = []
   text = script.decode("utf-8")
   for name in ("STOCK_SHA256", "SERVICE_SHA256", "SHA256"):
     name = "WPA3_MODEM_" + name
-    assignment = re.compile(r'^export ' + name + r'="([0-9a-f]{64})"$', re.M)
+    assignment = re.compile(r'^export ' + name + (r'="()"$' if empty else r'="([0-9a-f]{64})"$'), re.M)
     matches = list(assignment.finditer(text))
     if len(matches) != 1 or name in assignment.sub("", text):
-      raise ValueError(f"launch_env.sh requires exactly one literal {name}")
+      raise ValueError(f"launch_env.sh requires exactly one {'empty' if empty else 'literal'} {name}")
     values.append(matches[0][1])
   return tuple(values)
 
 
 def apply_modem_bundle(repo, env, resolved):
   pin = resolved if resolved["mode"] == "native" else resolved["pin"]
-  data = modem_source(pin)
+  # A pin without an override gets the launcher with empty values ("inactive unpinned") and no wpa3/modem.py.
+  none = modem_override_none(pin)
+  data = None if none else modem_source(pin)
   git(repo, "apply", "--cached", "--whitespace=error", str(MODEM_LAUNCHER_PATCH), env=env)
   launch_env = git(repo, "show", ":launch_env.sh", env=env)
   for name, key in (("STOCK_SHA256", "stock_sha256"), ("SERVICE_SHA256", "service_sha256"), ("SHA256", "sha256")):
     placeholder = f"__WPA3_MODEM_{name}__".encode()
     if launch_env.count(placeholder) != 1:
       raise ValueError(f"expected exactly one {placeholder.decode()} placeholder")
-    launch_env = launch_env.replace(placeholder, pin["modem"][key].encode())
+    launch_env = launch_env.replace(placeholder, b"" if none else pin["modem"][key].encode())
   put_blob(repo, env, "launch_env.sh", launch_env)
-  put_blob(repo, env, MODEM_PATH, data, mode="100644")
+  if not none:
+    put_blob(repo, env, MODEM_PATH, data, mode="100644")
 
 
-def check_modem_bundle(repo, tree, resolved, required=False):
-  if not agnos20(resolved["version"]):
-    return
-  has_ui = bool(git(repo, "ls-tree", tree, "--", "openpilot/common/hardware/comma/apn_auth_store.py"))
-  if not required and not has_ui:
-    return
-  pin = resolved if resolved["mode"] == "native" else resolved["pin"]
-  data = modem_source(pin)
-  if not git(repo, "ls-tree", tree, "--", MODEM_PATH) or blob(repo, tree, MODEM_PATH) != data:
-    raise ValueError("AGNOS-20 APN UI requires the pinned modem override in the same tree")
-  if not git(repo, "ls-tree", tree, "--", MODEM_PATH).startswith(b"100644 blob "):
-    raise ValueError("composed modem override must have mode 100644")
+def check_modem_launcher(repo, tree):
   launcher = blob(repo, tree, "launch_chffrplus.sh")
   if b"function wpa3_modem_override {\n" not in launcher or b"  wpa3_supplicant_override\n  wpa3_modem_override\n" not in launcher:
     raise ValueError("AGNOS-20 APN UI requires launcher-modem patch in the same tree")
   # Verify the complete launcher addition, not just a function-name marker.
   with temporary_index(repo, tree) as (env, _):
     git(repo, "apply", "--cached", "--reverse", "--check", "--include=launch_chffrplus.sh", str(MODEM_LAUNCHER_PATCH), env=env)
+
+
+def check_modem_bundle(repo, tree, resolved, required=False):
+  if not agnos20(resolved["version"]):
+    return
+  has_ui = bool(git(repo, "ls-tree", tree, "--", "openpilot/common/hardware/comma/apn_auth_store.py"))
+  pin = resolved if resolved["mode"] == "native" else resolved["pin"]
+  if modem_override_none(pin):
+    # Assert absence: stock modem.py runs, so neither the APN-auth UI nor an override may ship.
+    if has_ui:
+      raise ValueError(f"AGNOS {resolved['version']} pins no modem override; the APN-auth UI must not ship")
+    if git(repo, "ls-tree", tree, "--", MODEM_PATH):
+      raise ValueError(f"AGNOS {resolved['version']} pins no modem override; {MODEM_PATH} must not ship")
+    if required:
+      check_modem_launcher(repo, tree)
+      modem_values(blob(repo, tree, "launch_env.sh"), empty=True)
+    return
+  if not required and not has_ui:
+    return
+  data = modem_source(pin)
+  if not git(repo, "ls-tree", tree, "--", MODEM_PATH) or blob(repo, tree, MODEM_PATH) != data:
+    raise ValueError("AGNOS-20 APN UI requires the pinned modem override in the same tree")
+  if not git(repo, "ls-tree", tree, "--", MODEM_PATH).startswith(b"100644 blob "):
+    raise ValueError("composed modem override must have mode 100644")
+  check_modem_launcher(repo, tree)
   modem = pin["modem"]
   if modem_values(blob(repo, tree, "launch_env.sh")) != (modem["stock_sha256"], modem["service_sha256"], modem["sha256"]):
     raise ValueError("composed modem launch values differ from pin")
@@ -430,6 +476,7 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   # Hash the entire resolved pin as canonical JSON, independent of file formatting.
   if tether_patch is None:
     tether_patch = TETHER_PATCH
+  left_out = apn_ui_left_out(resolved, apn)
   compose_sha256 = LEGACY_COMPOSE_SHA256
   if agnos20(resolved["version"]):
     compose_sha256 = PYRAY_COMPOSE_SHA256
@@ -442,6 +489,8 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   if apn == "auto" and apn_patch is not None and apn_patch.name == APN_RELEASE_EXPMODE_PATCH.name:
     compose_sha256 = EXPMODE_COMPOSE_SHA256
   if launcher_patch.name == LAUNCHER_NOPERM_PATCH.name:
+    compose_sha256 = NOPERM_COMPOSE_SHA256
+  if left_out:
     # Only selections that did not exist before this composer hash the live file.
     compose_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
   inputs = {
@@ -455,7 +504,12 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
     if tether_patch.name != "tethering-nat.patch":
       # Only later forms name themselves; tethering-nat.patch keeps its original two keys.
       inputs["tether_patch_name"] = tether_patch.name
-  if apn == "auto":
+  if apn == "auto" and left_out:
+    if apn_patch is not None:
+      raise ValueError("a pin without a modem override takes no APN patch")
+    # Unlike --apn off, the tree carries the modem launcher; the pin's modem object is in the pin identity.
+    inputs.update(apn=apn, apn_patch=None)
+  elif apn == "auto":
     if apn_patch is None:
       raise ValueError("APN auto requires a selected patch")
     inputs.update(apn=apn, apn_patch=apn_patch.name, apn_patch_sha256=hashlib.sha256(apn_patch.read_bytes()).hexdigest())
@@ -465,7 +519,8 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
       raise ValueError("unknown APN family")
     inputs["apn_family"] = apn_family
   if agnos20(resolved["version"]) and apn == "auto":
-    modem_source(pin)
+    if not left_out:
+      modem_source(pin)
     inputs["launcher-modem-agnos20.patch"] = hashlib.sha256(MODEM_LAUNCHER_PATCH.read_bytes()).hexdigest()
   if "wpa_supplicant" in pin:
     # The binary digest is in the pin; the accompanying license also affects the tree.
@@ -630,13 +685,15 @@ def compose_inputs(repo, upstream, resolved, tether="off", apn="off", apn_family
       if tether == "apply":
         tether_patch = select_tether_patch(repo, env)
         apply_tether(repo, env)
-      if apn == "auto":
+      left_out = apn_ui_left_out(resolved, apn)
+      if apn == "auto" and not left_out:
         apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family)
       if agnos20(resolved["version"]):
         git(repo, "apply", "--cached", "--whitespace=error", str(launcher_patch), env=env)
         if apn == "auto":
           apply_modem_bundle(repo, env, resolved)
-          git(repo, "apply", "--cached", "--whitespace=error", str(apn_patch), env=env)
+          if not left_out:
+            git(repo, "apply", "--cached", "--whitespace=error", str(apn_patch), env=env)
         check_modem_bundle(repo, git(repo, "write-tree", env=env).decode().strip(), resolved, required=apn == "auto")
   elif agnos20(resolved["version"]):
     check_modem_bundle(repo, upstream, resolved)
@@ -679,7 +736,8 @@ def post_checks(repo, upstream, tree, resolved, scratch, tether_result="off", ap
     allowed = allowed | (APN_ALLOWED - {"openpilot/common/hardware/comma/modem.py"} if agnos20(resolved["version"]) else APN_ALLOWED)
     if agnos20(resolved["version"]):
       allowed = allowed | {MODEM_PATH}
-  check_modem_bundle(repo, tree, resolved, required=apn_result == "applied")
+  # "left-out": APN auto with a pin that ships no modem override; only the modem launcher is added.
+  check_modem_bundle(repo, tree, resolved, required=apn_result in ("applied", "left-out"))
   notice = release_notice(resolved)
   if notice:
     allowed = allowed | {"RELEASES.md"}
@@ -738,6 +796,10 @@ def post_checks(repo, upstream, tree, resolved, scratch, tether_result="off", ap
     raise ValueError("non-boot manifest bytes changed")
 
 
+def apn_left_out_text(resolved):
+  return f"off (AGNOS {resolved['version']} pins no modem override)"
+
+
 def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="nightly"):
   native = resolved["mode"] == "native"
   pin = resolved if native else resolved["pin"]
@@ -784,12 +846,13 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
     tether_patch = select_tether_patch(repo, env) if tether == "apply" else None
     tether_result = apply_tether(repo, env) if tether == "apply" else "off"
     apn_patch = None
-    if apn == "auto":
+    left_out = apn_ui_left_out(resolved, apn)
+    if apn == "auto" and not left_out:
       apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family)
       git(repo, "apply", "--cached", "--whitespace=error", str(apn_patch), env=env)
     inputs = inputs_hash(upstream, resolved, launcher_patch, tether, apn, apn_patch, apn_family, ui_patch, tether_patch)
     tree = git(repo, "write-tree", env=env).decode().strip()
-    post_checks(repo, upstream, tree, resolved, scratch, tether_result, "applied" if apn_patch else "off")
+    post_checks(repo, upstream, tree, resolved, scratch, tether_result, "applied" if apn_patch else "left-out" if left_out else "off")
 
   date = git(repo, "show", "-s", "--format=%cI", upstream).decode().strip()
   subject = git(repo, "show", "-s", "--format=%s", upstream).decode().strip()
@@ -799,7 +862,7 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
              f"WPA3-Inputs: {inputs}\nWPA3-AGNOS: {'none' if native else resolved['pin']['release_tag']}\n"
              f"WPA3-Pin: {pin_description(resolved)}\nWPA3-Launcher-Patch: {launcher_patch.name}\n"
              f"WPA3-Tethering-Patch: {tether_result}\n"
-             f"WPA3-APN-Patch: {apn_patch.name + ' applied' if apn_patch else 'off'}\n"
+             f"WPA3-APN-Patch: {apn_patch.name + ' applied' if apn_patch else apn_left_out_text(resolved) if left_out else 'off'}\n"
              f"WPA3-Boot-Build: {'auto' if 'auto' in pin else 'manual'}\n")
   commit = git(repo, "-c", "commit.gpgsign=false", "commit-tree", tree, "-p", upstream,
                data=message.encode(), env=identity).decode().strip()

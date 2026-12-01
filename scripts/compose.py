@@ -19,10 +19,12 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = "openpilot/common/hardware/comma/agnos.json"
 STOCK_MANIFEST = "openpilot/common/hardware/comma/agnos.stock.json"
 AGNOS_PY = "openpilot/common/hardware/comma/agnos.py"
+# The snd form for trees after #39485, which removed the device permission lines from agnos_init.
+LAUNCHER_NOPERM_PATCH = ROOT / "patches/launcher-wpa3-noperm.patch"
 LAUNCHER_PATCHES = (
   ROOT / "patches/launcher-wpa3.patch", ROOT / "patches/launcher-wpa3-release.patch",
   ROOT / "patches/launcher-wpa3-v0112.patch", ROOT / "patches/launcher-wpa3-release-v0112.patch",
-  ROOT / "patches/launcher-wpa3-snd.patch",
+  ROOT / "patches/launcher-wpa3-snd.patch", LAUNCHER_NOPERM_PATCH,
 )
 UI_PATCH = ROOT / "patches/ui-wpa3.patch"
 # The same WifiManager changes on #39339's shared request worker thread.
@@ -59,6 +61,8 @@ RAYLIB_NB_COMPOSE_SHA256 = "1b96625831a00de86615c0200a95bf5c78acc96ea7c8041c18f1
 SND_COMPOSE_SHA256 = "007dd6955da3037054ee86464a4b68554c0dc0ad7420b5b77004b2c325736161"
 # Preserve fe9cfa498's identity for the #39339 forms (ui-wpa3-worker.patch, tethering-nat-worker.patch).
 WORKER_COMPOSE_SHA256 = "e65e8bed2237556c44b5dc01c07f3575d6c992bd1ce82cec9f4c5277295bfecd"
+# Preserve 47cddaad1's identity for apn-auth-release-agnos20-nb-expmode.patch (published release-*-staging).
+EXPMODE_COMPOSE_SHA256 = "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0ce31a369c35"
 TETHER_ALLOWED = {"openpilot/system/ui/lib/tests/test_tethering_nat.py"}
 APN_ALLOWED = {
   "openpilot/common/hardware/comma/apn_auth_store.py",
@@ -88,6 +92,9 @@ ALLOWED = UI_ALLOWED | {
 NATIVE_ALLOWED = ALLOWED - {MANIFEST, STOCK_MANIFEST}
 LFS_ENV = {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_LFS_SKIP_PUSH": "1"}
 BOOT_KEYS = ("name", "url", "hash", "hash_raw", "size", "sparse", "full_check", "has_ab", "ondevice_hash")
+# Optional derived_from list of further agnos.py blobs reviewed for a pin. It only widens G3, derived pins and K0;
+# it is not in the composed tree, so WPA3-Inputs leaves it out.
+AGNOS_PY_REVIEWED = "agnos_py_blobs_reviewed"
 
 
 def git(repo, *args, data=None, env=None):
@@ -147,6 +154,11 @@ def launch_values(script):
   return tuple(values)
 
 
+def agnos_py_blobs(origin):
+  """The agnos.py blob ids a pin's derived_from accepts: agnos_py_blob, then the reviewed ones."""
+  return (origin["agnos_py_blob"], *origin.get(AGNOS_PY_REVIEWED, ()))
+
+
 def pin_description(resolved):
   base = f" from {resolved['base']}" if resolved["mode"] == "derived" else ""
   return f"{resolved['mode']} {resolved['version']}{base}"
@@ -195,6 +207,12 @@ def validate_pin_values(pin):
       raise ValueError(f"derived_from.{key} must be a SHA-256 hash")
   if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", origin["agnos_py_blob"]):
     raise ValueError("derived_from.agnos_py_blob must be a Git blob id")
+  if AGNOS_PY_REVIEWED in origin:
+    reviewed = origin[AGNOS_PY_REVIEWED]
+    if (not isinstance(reviewed, list) or not reviewed
+        or any(not isinstance(oid, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid) for oid in reviewed)
+        or len(set(reviewed)) != len(reviewed) or origin["agnos_py_blob"] in reviewed):
+      raise ValueError(f"derived_from.{AGNOS_PY_REVIEWED} must be a nonempty list of distinct Git blob ids other than agnos_py_blob")
   if not isinstance(origin["boot_url"], str) or not origin["boot_url"]:
     raise ValueError("derived_from.boot_url must be a nonempty URL")
   if "wpa_supplicant" in pin:
@@ -422,12 +440,14 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   if ui_patch.name != "ui-wpa3.patch" or (tether == "apply" and tether_patch.name != "tethering-nat.patch"):
     compose_sha256 = WORKER_COMPOSE_SHA256
   if apn == "auto" and apn_patch is not None and apn_patch.name == APN_RELEASE_EXPMODE_PATCH.name:
+    compose_sha256 = EXPMODE_COMPOSE_SHA256
+  if launcher_patch.name == LAUNCHER_NOPERM_PATCH.name:
     # Only selections that did not exist before this composer hash the live file.
     compose_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
   inputs = {
     "upstream": upstream,
     "patches": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (launcher_patch, ui_patch)},
-    "pin": resolved,
+    "pin": identity_pin(resolved),
     "compose.py": compose_sha256,
   }
   if tether == "apply":
@@ -452,6 +472,14 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
     copyright_file = repo_path(pin["wpa_supplicant"]["copyright"])
     inputs["wpa_supplicant.copyright"] = hashlib.sha256(copyright_file.read_bytes()).hexdigest()
   return hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def identity_pin(resolved):
+  # A pin hashes as before its reviewed agnos.py list was added, so reviewing a blob never rebuilds a tree.
+  if resolved["mode"] == "native" or AGNOS_PY_REVIEWED not in resolved["pin"]["derived_from"]:
+    return resolved
+  origin = {key: value for key, value in resolved["pin"]["derived_from"].items() if key != AGNOS_PY_REVIEWED}
+  return {**resolved, "pin": {**resolved["pin"], "derived_from": origin}}
 
 
 @contextmanager

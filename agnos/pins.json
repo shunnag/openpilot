@@ -159,7 +159,10 @@
       "boot_hash_raw": "2388598cda7c5c09a44b8f2683ff473d7ce8096a545a1c4ea2ff1cff65456c5a",
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-2388598cda7c5c09a44b8f2683ff473d7ce8096a545a1c4ea2ff1cff65456c5a.img.xz",
       "system_hash_raw": "ec939431c59751372e34d669fce1b08494b391019534b5d7f690b87991ea159e",
-      "agnos_py_blob": "de0fb24551b38b26a916d7e6c06b1d0b6c05a2c4"
+      "agnos_py_blob": "de0fb24551b38b26a916d7e6c06b1d0b6c05a2c4",
+      "agnos_py_blobs_reviewed": [
+        "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"
+      ]
     },
     "boot": {
       "name": "boot",

@@ -360,6 +360,11 @@ class TestAssembly(unittest.TestCase):
     gates.k0(self.stock, manifest, 'a', 'a', self.key, self.policy)
     with self.assertRaisesRegex(ValueError, 'agnos.py'):
       gates.k0(self.stock, manifest, 'b', 'a', self.key, self.policy)
+    # The newest pin's reviewed agnos.py blobs pass; others, and substrings of one string, still fail.
+    gates.k0(self.stock, manifest, 'b', ('a', 'b'), self.key, self.policy)
+    for blob, expected in (('c', ('a', 'b')), ('a', 'ab'), ('', 'a')):
+      with self.subTest(blob=blob, expected=expected), self.assertRaisesRegex(ValueError, 'agnos.py changed'):
+        gates.k0(self.stock, manifest, blob, expected, self.key, self.policy)
     changed = deepcopy(manifest)
     changed[0]['new_key'] = True
     with self.assertRaisesRegex(ValueError, 'key set'):
@@ -368,6 +373,19 @@ class TestAssembly(unittest.TestCase):
     changed['vble_public_key_sha256'] = '0' * 64
     with self.assertRaisesRegex(ValueError, 'key'):
       gates.k0(self.stock, manifest, 'a', 'a', self.key, changed)
+
+  def test_expected_agnos_blobs_are_the_newest_pins_reviewed_set(self):
+    state = follow_state.load()
+    newest = max((p for p in state['manual'].values() if not p.get('withdrawn')), key=lambda p: int(p['tag'].split('=')[1]))
+    origin = newest['derived_from']
+    self.assertEqual(follow.expected_agnos_blobs(state), (origin['agnos_py_blob'], *origin.get('agnos_py_blobs_reviewed', ())))
+    state = deepcopy(state)
+    for pin in state['manual'].values():
+      pin['derived_from'].pop('agnos_py_blobs_reviewed', None)
+    newest = max(state['manual'].values(), key=lambda p: int(p['tag'].split('=')[1]))
+    self.assertEqual(follow.expected_agnos_blobs(state), (newest['derived_from']['agnos_py_blob'],))
+    newest['derived_from']['agnos_py_blobs_reviewed'] = ['c' * 40]
+    self.assertEqual(follow.expected_agnos_blobs(state), (newest['derived_from']['agnos_py_blob'], 'c' * 40))
 
   def test_k5_code_change_is_not_identity(self):
     kernel = bootimg.parse(self.stock)['kernel']

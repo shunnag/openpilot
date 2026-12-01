@@ -8,7 +8,7 @@ import sys
 
 from boot_download import fetch_boot
 from compose import AGNOS_PY, MANIFEST, apply_tether, apply_ui, blob, error_text, git, launch_values, load_pin, resolve_commit, select_apn_patch, select_launcher_patch, supplicant_files, temporary_index
-from compose import agnos20, apply_modem_bundle, check_modem_bundle, select_tether_patch, select_ui_patch
+from compose import agnos20, agnos_py_blobs, apply_modem_bundle, check_modem_bundle, select_tether_patch, select_ui_patch
 from follow_state import load, mode_value, resolve_supplicant
 
 
@@ -66,8 +66,9 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
 
       gate = "G3"
       oid = git(repo, "rev-parse", f"{upstream}:{AGNOS_PY}").decode().strip()
-      if oid != pin["derived_from"]["agnos_py_blob"]:
+      if oid not in agnos_py_blobs(pin["derived_from"]):
         raise ValueError(f"upstream agnos.py blob changed: {oid}")
+      matched = "matches" if oid == pin["derived_from"]["agnos_py_blob"] else f"{oid} is a reviewed blob"
 
     gate = "G3"
     launcher_patch = select_launcher_patch(repo, upstream)
@@ -75,7 +76,7 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
       if native:
         print(f"G3: SKIP: pinned agnos.py check in native mode; launcher patch {launcher_patch.name} applies", flush=True)
       else:
-        print(f"G3: OK: agnos.py blob matches and launcher patch {launcher_patch.name} applies", flush=True)
+        print(f"G3: OK: agnos.py blob {matched} and launcher patch {launcher_patch.name} applies", flush=True)
 
         gate = "G4"
         if skip_download:

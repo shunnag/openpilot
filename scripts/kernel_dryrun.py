@@ -13,7 +13,7 @@ import follow_state
 import kernel_assemble as assembly
 from kernel_common import ROOT, read_bytes, read_json, require, write_json
 from kernel_discover import discover, local_membership
-from kernel_follow import baseline, expected_agnos_blob
+from kernel_follow import baseline, expected_agnos_blobs
 from kernel_gates import content_diff, prebuild, recipe_files
 
 
@@ -45,7 +45,7 @@ def main():
     key = args.out / 'vble-qti.key'
     key.write_bytes(files['vble-qti.key'])
     deps = ROOT / 'follow/reference' / f'{tag}.wifi-deps.txt'
-    result = prebuild(stock, fixture['manifest'], fixture['agnos_py_blob'], expected_agnos_blob(state), key,
+    result = prebuild(stock, fixture['manifest'], fixture['agnos_py_blob'], expected_agnos_blobs(state), key,
       files, content_diff(args.kernel, base, candidate['commit'], read_json(replay / 'compare-eccd1465-8b0e4d28.json')),
       read_json(ROOT / 'follow/reference' / f'{tag}.stock.json'), state['policy'], state['status'], state['pins'],
       deps.read_text().splitlines() if deps.exists() else None)

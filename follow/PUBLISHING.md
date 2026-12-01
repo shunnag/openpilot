@@ -83,6 +83,44 @@ automatic kernel can be published. Live queueing, GitHub write semantics,
 workflow dispatch and draft-to-immutable behavior still require the sandbox
 qualification; local tests mock gh/git and make no network requests.
 
+## agnos.py review and launcher forms
+
+G3 requires comma's `openpilot/common/hardware/comma/agnos.py` to be a Git blob
+that the pin names: `derived_from.agnos_py_blob`, or one in the optional
+`derived_from.agnos_py_blobs_reviewed` list (distinct blob ids, never
+`agnos_py_blob` itself; `validate_pin` rejects anything else). The launcher
+patches run `agnos.py --verify <manifest>` and only test its exit status, and
+the fork's `updated.py` change keeps calling `flash_agnos_update` with the same
+arguments. A blob is added only after the complete upstream diff shows that the
+`--verify`/`--swap` arguments, the exit codes, the module functions and the
+flashing and verification flow are unchanged. `pins.py` accepts the same blobs
+for a `derived` pin and carries them over, with the upstream's blob as
+`agnos_py_blob`. Kernel follow's K0 accepts the newest pin's blobs; an
+automatic pin records only the blob it was built for. WPA3-Inputs hashes the pin
+without this list, so adding a reviewed blob never rebuilds a published commit.
+G3's failure message for any other blob is unchanged.
+
+The 20.6 pin lists `124f74efdc465fbd8d2a3a72fe4868ffb7d354e1` from openpilot
+620e0d698 (#39508, ruff 0.17.6). Compared with `de0fb24551b3…`, only the
+`__main__` block changes: it adds `import sys`, passes
+`logging.getLogger("agnos")` instead of the `logging` module as the logger,
+and calls `sys.exit` instead of `exit`. The arguments, the exit codes 0 and 1
+of `--verify`, the progress lines on stdout and the functions `updated.py`
+imports stay the same; log lines on stderr now name `agnos` instead of `root`.
+comma's release-*-staging (`52b2b6265`) still has the old blob, so the pin
+accepts both.
+
+openpilot #39485 (2026-11-28) removed the device permission lines (`chgrp` and
+`chmod` of the GPU and `/dev/snd` nodes) from `agnos_init`, so no launcher
+form applied to nightly. `launcher-wpa3-noperm.patch` is
+`launcher-wpa3-snd.patch` with only the three context lines before
+`# Check if AGNOS update is required` and two hunk headers changed; the added
+and removed lines and the `launch_env.sh` and `updated.py` sections are
+byte-identical. Exactly one launcher form must apply. The selections that
+existed before keep their frozen composer digests, so the published
+release-*-staging commit `be538ea5b` keeps its identity; only trees that take
+the noperm form hash the current `compose.py`.
+
 ## UI patch forms
 
 `compose.py` registers two forms of the WPA3 UI change in `UI_PATCHES`:
@@ -97,8 +135,9 @@ with tethering and APN off. WPA3-Inputs hashes the selected form's name and byte
 Trees that take `ui-wpa3.patch` keep their frozen composer digest (snd launcher
 with a raylib_nb APN form: 5d8835bd7's `007dd695…`), so their commits and
 WPA3-Inputs are unchanged. The #39339 forms (this one and
-`tethering-nat-worker.patch`) are frozen at fe9cfa498's `e65e8bed…`; only
-`apn-auth-release-agnos20-nb-expmode.patch` hashes the current `compose.py`.
+`tethering-nat-worker.patch`) are frozen at fe9cfa498's `e65e8bed…`,
+`apn-auth-release-agnos20-nb-expmode.patch` at 47cddaad1's `a5816cef…`; only
+`launcher-wpa3-noperm.patch` hashes the current `compose.py`.
 The worker form was run on one comma four on 2026-11-15: the Wi-Fi settings listed networks
 and connected.
 

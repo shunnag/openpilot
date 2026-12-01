@@ -143,6 +143,63 @@ class TestResolver(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "agnos.py changed since 19.8"):
       self.resolve()
 
+  def test_derived_accepts_reviewed_agnos_py_and_inherits_the_list(self):
+    reviewed = pins.git_blob_id(b"drift\n")
+    self.pins["19.8"]["derived_from"]["agnos_py_blobs_reviewed"] = [reviewed]
+    original = deepcopy(self.pins)
+    # Upstream still has the base's own blob: the derived pin keeps the reviewed list.
+    origin = self.resolve()["pin"]["derived_from"]
+    self.assertEqual((origin["agnos_py_blob"], origin["agnos_py_blobs_reviewed"]), (self.agnos_py, [reviewed]))
+    # Upstream has the reviewed blob: it becomes agnos_py_blob, and the base's own blob stays reviewed.
+    self.agnos_py = "b" * 40  # self.blob now serves b"drift\n"
+    resolved = self.resolve()
+    self.assertEqual({key: resolved[key] for key in ("mode", "version", "base")},
+                     {"mode": "derived", "version": "19.9", "base": "19.8"})
+    self.assertEqual(resolved["pin"]["derived_from"], {
+      "boot_hash_raw": self.manifest[0]["hash_raw"], "boot_url": self.stock_url, "system_hash_raw": "c" * 64,
+      "agnos_py_blob": reviewed, "agnos_py_blobs_reviewed": [pins.git_blob_id(b"agnos.py\n")],
+    })
+    compose.validate_pin("19.9", resolved["pin"])
+    self.assertEqual(self.pins, original)
+
+  def test_unreviewed_agnos_py_holds_with_a_reviewed_list(self):
+    self.pins["19.8"]["derived_from"]["agnos_py_blobs_reviewed"] = ["c" * 40]
+    self.agnos_py = "b" * 40
+    drift = pins.git_blob_id(b"drift\n")
+    with self.assertRaisesRegex(ValueError, f"^agnos.py changed since 19.8: {drift}$"):
+      self.resolve()
+
+  def test_reviewed_agnos_py_list_is_validated_before_fetch(self):
+    pin = self.pins["19.8"]
+    primary = pin["derived_from"]["agnos_py_blob"]
+    for value in (["c" * 40], ["c" * 40, "d" * 64]):
+      with self.subTest(value=value):
+        valid = deepcopy(pin)
+        valid["derived_from"]["agnos_py_blobs_reviewed"] = value
+        compose.validate_pin("19.8", valid)
+    for value in ("c" * 40, [], ["C" * 40], ["c" * 39], [["c" * 40]], [None], ["c" * 40, "c" * 40], [primary],
+                  {"c" * 40: True}, None):
+      with self.subTest(value=value):
+        invalid = deepcopy(pin)
+        invalid["derived_from"]["agnos_py_blobs_reviewed"] = value
+        with self.assertRaisesRegex(ValueError, r"^pin 19\.8: derived_from\.agnos_py_blobs_reviewed must be a nonempty list"):
+          compose.validate_pin("19.8", invalid)
+        self.pins = {"19.8": deepcopy(pin), "19.7": invalid}
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, r"^pin 19\.7: derived_from\.agnos_py_blobs_reviewed must be"):
+          self.resolve()
+        self.assertEqual(self.calls, [])
+
+  def test_repository_reviews_only_the_206_lint_blob(self):
+    repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
+    for version, pin in repository.items():
+      compose.validate_pin(version, pin)
+    # commaai/openpilot 620e0d698 (#39508): logger and sys.exit only; flags, exit codes and flashing unchanged.
+    self.assertEqual({version: pin["derived_from"].get("agnos_py_blobs_reviewed") for version, pin in repository.items()},
+                     {**dict.fromkeys(repository), "20.6": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"]})
+    self.assertEqual(compose.agnos_py_blobs(repository["20.6"]["derived_from"]),
+                     ("de0fb24551b38b26a916d7e6c06b1d0b6c05a2c4", "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"))
+
   def test_native_does_not_download_bases_or_require_agnos_py(self):
     self.set_stock(boot_image(sae=4, rsnxe=True))
     self.agnos_py = "changed"

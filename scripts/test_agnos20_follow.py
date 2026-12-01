@@ -94,11 +94,14 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertEqual(pin["boot"]["hash_raw"], "4fc5071b0c9050bed960f2e20438d3ada827f8f0ba907171b7dbeabfeda9978b")
     for key in ("boot", "modem", "wpa_supplicant"):
       self.assertEqual(pin[key], self.real_pin[key])
+    # The 20.6 pin's reviewed agnos.py blob (#39508) carries over to the derived pin.
     self.assertEqual(pin["derived_from"], {
       "boot_url": upstream_url("20.7"),
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
+      "agnos_py_blobs_reviewed": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"],
     })
+    self.assertEqual(self.real_pin["derived_from"]["agnos_py_blobs_reviewed"], ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"])
     self.assertNotEqual(pin["derived_from"]["system_hash_raw"], self.real_pin["derived_from"]["system_hash_raw"])
     self.assertEqual(self.calls, [pin["derived_from"]["boot_url"], self.state["manual"]["20.6"]["derived_from"]["boot_url"]])
     self.assertEqual(self.state, original)

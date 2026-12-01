@@ -37,6 +37,10 @@ AGNOS_FALLBACK = (b'  if not os.path.isfile(manifest_path):  # releases before t
 OVERLAY_AGNOS_VERIFY = (b"          # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours\n"
                         b'          [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot\n')
 SND_PERMISSIONS = b"  sudo chgrp audio /dev/snd/*C*\n  sudo chmod 660 /dev/snd/*C*\n"
+# openpilot #39485 ("AGNOS does it now") removed this block from agnos_init.
+DEVICE_PERMISSIONS = (b"  # TODO: do this without udev in AGNOS\n  # udev does this, but sometimes we startup faster\n"
+                      b"  sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0\n  sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0\n"
+                      + SND_PERMISSIONS + b"\n")
 WORKER_DIFF = ROOT / "scripts/fixtures/openpilot-39339-wifi_manager.diff"
 class TestCompose(unittest.TestCase):
   @classmethod
@@ -115,6 +119,19 @@ class TestCompose(unittest.TestCase):
     self.assertNotIn(SND_PERMISSIONS, launcher)
     return self.variant_many({"launch_chffrplus.sh": launcher.replace(anchor, anchor + SND_PERMISSIONS)}, upstream)
 
+  def noperm_variant(self, upstream=None):
+    upstream = self.snd_variant(upstream)
+    launcher = compose.blob(self.repo, upstream, "launch_chffrplus.sh")
+    self.assertEqual(launcher.count(DEVICE_PERMISSIONS), 1)
+    return self.variant_many({"launch_chffrplus.sh": launcher.replace(DEVICE_PERMISSIONS, b"")}, upstream)
+
+  def reviewed_pin_file(self, name, reviewed):
+    resolved = json.loads(self.pin_file.read_text())
+    resolved["pin"]["derived_from"][compose.AGNOS_PY_REVIEWED] = reviewed
+    pin_file = self.work / name
+    pin_file.write_text(json.dumps(resolved))
+    return pin_file
+
   def worker_variant(self, upstream=None):
     # Upstream #39339's wifi_manager.py change, verbatim: requests share one worker thread.
     with compose.temporary_index(self.repo, upstream or self.upstream) as (env, _):
@@ -182,7 +199,8 @@ class TestCompose(unittest.TestCase):
 
   def test_launcher_patches_are_exclusive(self):
     release = self.variant("launch_chffrplus.sh", (RELEASE_REF / "launch_chffrplus.sh").read_bytes())
-    upstreams = (self.upstream, release, self.v0112_variant(), self.v0112_variant(release), self.snd_variant())
+    upstreams = (self.upstream, release, self.v0112_variant(), self.v0112_variant(release), self.snd_variant(),
+                 self.noperm_variant())
     self.assertEqual(len(compose.LAUNCHER_PATCHES), len(upstreams))
     for upstream, matching in zip(upstreams, compose.LAUNCHER_PATCHES):
       with self.subTest(patch=matching.name), compose.temporary_index(self.repo, upstream) as (env, _):
@@ -236,6 +254,80 @@ class TestCompose(unittest.TestCase):
     self.assertEqual(compose.blob(self.repo, commit, "launch_chffrplus.sh"), launcher.replace(anchor, anchor + SND_PERMISSIONS))
     for path in (UPDATED, "launch_env.sh"):
       self.assertEqual(compose.blob(self.repo, commit, path), compose.blob(self.repo, previous, path))
+
+  def test_noperm_launcher_selection_and_compose(self):
+    upstream = self.noperm_variant()
+    matching = compose.LAUNCHER_PATCHES[5]
+    self.assertEqual(matching, compose.LAUNCHER_NOPERM_PATCH)
+    self.assertEqual(compose.select_launcher_patch(self.repo, upstream), matching)
+    result = self.cli("gates.py", upstream, "--skip-download")
+    self.assertIn(f"G3: OK: agnos.py blob matches and launcher patch {matching.name} applies", result.stdout)
+    commit, inputs = self.cli("compose.py", upstream).stdout.splitlines()
+    self.assertEqual(self.cli("compose.py", upstream, "--inputs-only").stdout.strip(), inputs)
+    message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
+    self.assertIn(f"WPA3-Pin: pinned 19.8\nWPA3-Launcher-Patch: {matching.name}\n", message)
+    # The snd form's composed launcher, without only the block #39485 removed upstream.
+    previous = self.cli("compose.py", self.snd_variant()).stdout.splitlines()[0]
+    launcher = compose.blob(self.repo, previous, "launch_chffrplus.sh")
+    self.assertEqual(launcher.count(DEVICE_PERMISSIONS), 1)
+    self.assertEqual(compose.blob(self.repo, commit, "launch_chffrplus.sh"), launcher.replace(DEVICE_PERMISSIONS, b""))
+    for path in (UPDATED, "launch_env.sh"):
+      self.assertEqual(compose.blob(self.repo, commit, path), compose.blob(self.repo, previous, path))
+
+  def test_noperm_patch_is_the_snd_patch_reanchored(self):
+    snd, noperm = (p.read_bytes() for p in (compose.LAUNCHER_PATCHES[4], compose.LAUNCHER_NOPERM_PATCH))
+    def changes(text):
+      return [line for line in text.splitlines() if line.startswith((b"+", b"-"))]
+    self.assertEqual(changes(noperm), changes(snd))
+    # launch_env.sh and updated.py are byte-identical; in launch_chffrplus.sh only the second hunk's first three
+    # context lines and two hunk headers differ.
+    env = b"diff --git a/launch_env.sh"
+    self.assertEqual(snd.split(env)[1], noperm.split(env)[1])
+    old, new = (text.split(env)[0].splitlines() for text in (snd, noperm))
+    self.assertEqual(len(old), len(new))
+    self.assertEqual([(a, b) for a, b in zip(old, new) if a != b], [
+      (b"@@ -18,11 +167,11 @@", b"@@ -11,11 +160,11 @@"),
+      (b"   sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0", b" "),
+      (b"   sudo chgrp audio /dev/snd/*C*", b"   # set success flag for current boot slot"),
+      (b"   sudo chmod 660 /dev/snd/*C*", b"   sudo abctl --set_success"),
+      (b"@@ -32,3 +181,5 @@", b"@@ -24,3 +173,5 @@"),
+    ])
+
+  def test_g3_accepts_the_pin_blob_and_reviewed_blobs_only(self):
+    reviewed = self.variant_many({compose.AGNOS_PY: b"# reviewed agnos.py\n"})
+    unknown = self.variant_many({compose.AGNOS_PY: b"# unreviewed agnos.py\n"})
+    reviewed_oid, unknown_oid = (compose.git(self.repo, "rev-parse", f"{upstream}:{compose.AGNOS_PY}").decode().strip()
+                                 for upstream in (reviewed, unknown))
+    pin_file = self.reviewed_pin_file("pin-reviewed.json", [reviewed_oid])
+    result = self.cli("gates.py", self.upstream, "--skip-download", pin_file=pin_file)
+    self.assertIn("G3: OK: agnos.py blob matches and launcher patch launcher-wpa3.patch applies\n", result.stdout)
+    result = self.cli("gates.py", reviewed, "--skip-download", pin_file=pin_file)
+    self.assertIn(f"G3: OK: agnos.py blob {reviewed_oid} is a reviewed blob and launcher patch launcher-wpa3.patch applies\n",
+                  result.stdout)
+    # Without the list, or for a blob not on it, G3 fails with the same message as before.
+    for upstream, oid, pins_file in ((reviewed, reviewed_oid, self.pin_file), (unknown, unknown_oid, pin_file)):
+      with self.subTest(upstream=upstream):
+        result = self.cli("gates.py", upstream, "--skip-download", pin_file=pins_file, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"G3: FAIL: upstream agnos.py blob changed: {oid}\n", result.stderr)
+        self.assertNotIn("G3: OK", result.stdout)
+
+  def test_reviewed_agnos_py_list_is_not_an_input(self):
+    pin_file = self.reviewed_pin_file("pin-reviewed-inputs.json", ["c" * 40])
+    self.assertEqual(self.cli("compose.py", self.upstream, pin_file=pin_file).stdout.splitlines(), [self.commit, self.inputs])
+    self.assertEqual(self.cli("compose.py", self.upstream, "--inputs-only", pin_file=pin_file).stdout.strip(), self.inputs)
+    resolved = compose.load_pin(self.repo, self.upstream, pin_file)
+    self.assertEqual(compose.inputs_hash(self.upstream, resolved, compose.LAUNCHER_PATCHES[0]), self.inputs)
+    self.assertEqual(compose.identity_pin(resolved), self.resolved)
+    self.assertEqual(resolved["pin"]["derived_from"][compose.AGNOS_PY_REVIEWED], ["c" * 40])
+    # A malformed list holds at G1 and fails compose.
+    invalid = self.reviewed_pin_file("pin-reviewed-invalid.json", [self.pin["derived_from"]["agnos_py_blob"]])
+    result = self.cli("gates.py", self.upstream, "--skip-download", pin_file=invalid, check=False)
+    self.assertEqual(result.returncode, 1)
+    self.assertIn("G1: FAIL: pin 19.8: derived_from.agnos_py_blobs_reviewed must be a nonempty list", result.stderr)
+    result = self.cli("compose.py", self.upstream, pin_file=invalid, check=False)
+    self.assertEqual(result.returncode, 1)
+    self.assertIn("compose: FAIL: pin 19.8: derived_from.agnos_py_blobs_reviewed", result.stderr)
 
   def test_existing_launcher_identity_is_unchanged(self):
     release = self.variant("launch_chffrplus.sh", (RELEASE_REF / "launch_chffrplus.sh").read_bytes())

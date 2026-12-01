@@ -16,6 +16,7 @@ import tempfile
 
 from boot_download import fetch_boot
 import bootimg
+from compose import agnos_py_blobs
 import follow_state
 import kernel_assemble as assembly
 from kernel_common import (KERNEL_URL, ROOT, api, git, git_text, network_only_in_workflow,
@@ -29,9 +30,9 @@ def effective_mode(mode, replay):
   return 'dryrun' if replay else mode
 
 
-def expected_agnos_blob(state):
+def expected_agnos_blobs(state):
   pins = [p for p in [*state['manual'].values(), *state['pins'].values()] if not p.get('withdrawn')]
-  return max(pins, key=lambda p: int(p['tag'].split('=')[1]))['derived_from']['agnos_py_blob']
+  return agnos_py_blobs(max(pins, key=lambda p: int(p['tag'].split('=')[1]))['derived_from'])
 
 
 def baseline(state, replay):
@@ -194,7 +195,7 @@ def detect(out, replay, mode, branch, force=False):
           ancestry = api(f'repos/commaai/agnos-kernel-sdm845/compare/{base}...{commit}')
           diff = content_diff(diff_kernel, base, commit, ancestry)
           deps = ROOT / 'follow/reference' / f'{tag}.wifi-deps.txt'
-          pre = prebuild(stock, item['manifest'], item['agnos_py_blob'], expected_agnos_blob(state),
+          pre = prebuild(stock, item['manifest'], item['agnos_py_blob'], expected_agnos_blobs(state),
             recipe / 'vble-qti.key', files, diff, read_json(ROOT / 'follow/reference' / f'{tag}.stock.json'),
             state['policy'], state['status'], state['pins'], deps.read_text().splitlines() if deps.exists() else None)
           paths = patch_paths((ROOT / 'follow/kernel-patches/source.diff').read_text())
@@ -313,7 +314,7 @@ def publish(inputs, builds, out):
       number, tag_note = assembly.dry_tags(state, item['replay'], plan['release_names'] + plan['tag_names'])
       # K0/K2 are rechecked on detect data, not claims from the build job.
       from kernel_gates import k0, k2
-      k0(stock, item['manifest'], item['agnos_py_blob'], expected_agnos_blob(state), key, state['policy'])
+      k0(stock, item['manifest'], item['agnos_py_blob'], expected_agnos_blobs(state), key, state['policy'])
       recipe = directory / chosen['builder_commit']
       k2({p: read_bytes(recipe / p.replace('/', '_')) for p in (*state['policy']['recipe'], 'tools/aarch64-linux-gnu-gcc.tar.gz')}, state['policy'])
       wpa, revert, facts = assembly.assemble(stock, read_bytes(artifact / 'stock.Image-dtb'),

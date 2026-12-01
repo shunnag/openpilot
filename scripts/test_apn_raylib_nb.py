@@ -45,6 +45,7 @@ class TestApnRaylibNb(unittest.TestCase):
   variant = fixture.TestAgnos20Compose.variant
   v0112_variant = fixture.TestAgnos20Compose.v0112_variant
   snd_variant = fixture.TestAgnos20Compose.snd_variant
+  noperm_variant = fixture.TestAgnos20Compose.noperm_variant
   worker_variant = fixture.compose_fixture.TestCompose.worker_variant
   apn_upstream = fixture.TestAgnos20Compose.apn_upstream
   modern_fixture = fixture.TestAgnos20Compose.modern_fixture
@@ -131,11 +132,14 @@ class TestApnRaylibNb(unittest.TestCase):
     snd = self.snd_variant(upstream)
     worker = self.worker_variant(snd)
     expmode = compose.APN_RELEASE_EXPMODE_PATCH
-    # Since apn-auth-release-agnos20-nb-expmode.patch, worker trees are frozen at fe9cfa498 for the older APN forms;
-    # only the expmode form hashes the live composer, with either UI form.
+    noperm = self.noperm_variant(upstream)
+    # Worker trees are frozen at fe9cfa498 for the older APN forms, and since launcher-wpa3-noperm.patch the expmode form
+    # is frozen at 47cddaad1; only the noperm launcher hashes the live composer, with any UI or APN form.
     for base, ui_patch, apn_patches, sensitive in ((upstream, compose.UI_PATCH, (old, nb), False), (snd, compose.UI_PATCH, (old, nb), False),
                                                    (worker, compose.UI_WORKER_PATCH, (old, nb), False),
-                                                   (snd, compose.UI_PATCH, (expmode,), True), (worker, compose.UI_WORKER_PATCH, (expmode,), True)):
+                                                   (snd, compose.UI_PATCH, (expmode,), False), (worker, compose.UI_WORKER_PATCH, (expmode,), False),
+                                                   (noperm, compose.UI_PATCH, (old, nb, expmode), True),
+                                                   (self.worker_variant(noperm), compose.UI_WORKER_PATCH, (old, nb, expmode), True)):
       with self.subTest(base=base, ui=ui_patch.name, apn=[p.name for p in apn_patches]):
         launcher = compose.select_launcher_patch(self.repo, base)
         with compose.temporary_index(self.repo, base) as (env, _):
@@ -155,6 +159,28 @@ class TestApnRaylibNb(unittest.TestCase):
     # git show fe9cfa498:scripts/compose.py | shasum -a 256 (unchanged through 873ca9682)
     self.assertEqual(compose.WORKER_COMPOSE_SHA256, "e65e8bed2237556c44b5dc01c07f3575d6c992bd1ce82cec9f4c5277295bfecd")
     self.assertNotEqual(compose.WORKER_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
+    # git show 47cddaad1:scripts/compose.py | shasum -a 256
+    self.assertEqual(compose.EXPMODE_COMPOSE_SHA256, "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0ce31a369c35")
+    self.assertNotEqual(compose.EXPMODE_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
+
+  def test_published_release_identity_is_unchanged(self):
+    # comma's release-mici-staging and release-tizi-staging 52b2b6265 (0.11.3), published by 47cddaad1 as be538ea5b.
+    upstream = "52b2b626541536a0743d4a0dfc9144d703070eba"
+    pin = json.loads((compose.ROOT / "agnos/pins.json").read_text())["20.6"]
+    self.assertIn(compose.AGNOS_PY_REVIEWED, pin["derived_from"])
+    resolved = {"mode": "pinned", "version": "20.6", "pin": pin}
+    compose.validate_pin("20.6", pin)
+    inputs = compose.inputs_hash(upstream, resolved, compose.ROOT / "patches/launcher-wpa3-snd.patch", "apply", "auto",
+                                 compose.APN_RELEASE_EXPMODE_PATCH, "release", compose.UI_WORKER_PATCH, compose.TETHER_WORKER_PATCH)
+    self.assertEqual(inputs, "34962f1ab860de012c4cc4c3573d2cffea6c8c06b2969ce14fccf92e389250a4")
+    message = (f"openpilot v0.11.3 + WPA3\n\nUpstream-Commit: {upstream}\nWPA3-Inputs: {inputs}\nWPA3-AGNOS: agnos-20.6-wpa3.7\n"
+               "WPA3-Pin: pinned 20.6\nWPA3-Launcher-Patch: launcher-wpa3-snd.patch\nWPA3-Tethering-Patch: applied\n"
+               "WPA3-APN-Patch: apn-auth-release-agnos20-nb-expmode.patch applied\nWPA3-Boot-Build: manual\n")
+    # The published tree, composed from the unchanged patch files and this pin's boot entry; date 2026-11-20T17:41:36Z.
+    identity = "openpilot-wpa3-bot <shunnag@users.noreply.github.com> 1795196496 +0000"
+    body = (f"tree 93c18d07db2c11e5d4dc923962e053ccc1e602e8\nparent {upstream}\nauthor {identity}\ncommitter {identity}\n\n"
+            + message).encode()
+    self.assertEqual(hashlib.sha1(b"commit %d\0" % len(body) + body).hexdigest(), "be538ea5b81d6ef61e1b397f9a95afd75604cff8")
 
   def test_worker_identity_is_unchanged_since_fe9cfa498(self):
     # Captured by executing the unmodified 873ca9682 composer (compose.py e65e8bed, last changed in fe9cfa498),
@@ -231,9 +257,9 @@ class TestApnRaylibNb(unittest.TestCase):
     for line in plus_minus(expmode.read_bytes(), JA_PO):
       if line.startswith(b"+msgid "):
         self.assertEqual(catalog.count(line[1:]), 1, line)
-    # The new selection hashes the live composer.
+    # The selection keeps 47cddaad1's frozen composer digest; the live composer does not change its identity.
     with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
-      self.assertNotEqual(compose.compose_inputs(self.repo, upstream, resolved, "apply", "auto", "release"), inputs)
+      self.assertEqual(compose.compose_inputs(self.repo, upstream, resolved, "apply", "auto", "release"), inputs)
     result = self.cli("gates.py", upstream, "--skip-download", "--tether", "apply", "--apn", "auto", "--apn-family", "release", pin_file=pin_file)
     self.assertIn(f"G5: OK: APN patch {expmode.name} applies cleanly\n", result.stdout)
     self.assertIn("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified\n", result.stdout)

@@ -31,7 +31,7 @@ def config_bytes(facts):
   return raw
 
 
-def k0(stock, manifest, agnos_py_blob, expected_blob, key, policy):
+def k0(stock, manifest, agnos_py_blob, expected_blobs, key, policy):
   require(isinstance(manifest, list), 'manifest is not a partition array')
   shape = []
   for entry in manifest:
@@ -45,7 +45,9 @@ def k0(stock, manifest, agnos_py_blob, expected_blob, key, policy):
   require(boot['sparse'] is False and boot['full_check'] is True and boot['has_ab'] is True,
           'boot must be raw, full_check and has_ab')
   require(sha256(stock) == boot['hash_raw'] == boot['hash'] and len(stock) == boot['size'], 'stock manifest hash/size mismatch')
-  require(agnos_py_blob == expected_blob, 'agnos.py changed')
+  # The newest pin's agnos_py_blob and its reviewed blobs; one string is one blob, never a substring test.
+  expected = (expected_blobs,) if isinstance(expected_blobs, str) else tuple(expected_blobs)
+  require(agnos_py_blob in expected, 'agnos.py changed')
   fields = bootimg.parse(stock)
   ke.split(stock)
   require(not any(token.startswith('wpa3.') for token in fields['cmdline'].split()), 'stock contains wpa3 token')
@@ -207,10 +209,10 @@ def risk_gates(gates, stock, reference, diff, policy, status, auto_pins, deps=No
   gates.check('K4(f)', cmdline, 'risk')
 
 
-def prebuild(stock, manifest, agnos_blob, expected_blob, key, files, diff, reference,
+def prebuild(stock, manifest, agnos_blob, expected_blobs, key, files, diff, reference,
              policy, status, auto_pins, deps=None):
   gates = Gates()
-  gates.check('K0', lambda: k0(stock, manifest, agnos_blob, expected_blob, key, policy))
+  gates.check('K0', lambda: k0(stock, manifest, agnos_blob, expected_blobs, key, policy))
   gates.check('K2', lambda: k2(files, policy))
   gates.check('K3', lambda: k3(diff, policy), 'risk')
   risk_gates(gates, stock, reference, diff, policy, status, auto_pins, deps,
@@ -247,6 +249,7 @@ def main():
   parser.add_argument('--out', type=Path)
   args = parser.parse_args()
   try:
+    from compose import agnos_py_blobs
     import follow_state
     import tempfile
     state = follow_state.load()
@@ -274,7 +277,7 @@ def main():
       newest = max((p for p in [*state['manual'].values(), *state['pins'].values()] if not p.get('withdrawn')),
                    key=lambda p: int(p['tag'].split('=')[1]))
       result = prebuild(stock, manifest, agnos_blob,
-                        newest['derived_from']['agnos_py_blob'], key, files,
+                        agnos_py_blobs(newest['derived_from']), key, files,
                         content_diff(args.kernel, args.baseline, args.candidate), read_json(reference_path),
                         read_json(args.policy), state['status'], state['pins'],
                         args.deps.read_text().splitlines() if args.deps else None)

@@ -13,6 +13,8 @@ import test_modem_agnos20 as fixture
 from test_ui_worker import plus_minus
 
 JA_PO = "openpilot/selfdrive/ui/translations/app_ja.po"
+# WPA3-Inputs of the helper pin fixture (test_helper_pin_inputs_are_recorded), recorded at the helper commit.
+HELPER_INPUTS = {"nightly": "52b504c3bb4d9fbfe9986a4851af6450ea0474e7e1e09ecd745ac6fdce19994a", "release": "84482ab043b41209f5b7b0a84700b57279d4c09c4b03b60b9811fde3140c0eec"}
 # comma's 0.11.3 release (52b2b6265, 2026-11-20) appends these four entries, verbatim, after "✓ SUBSCRIBED".
 EXPMODE_JA_TAIL = (
   '#: openpilot/selfdrive/ui/layouts/settings/toggles.py\n'
@@ -181,6 +183,36 @@ class TestApnRaylibNb(unittest.TestCase):
         off = compose.inputs_hash(base, none, launcher)
         with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
           self.assertEqual(compose.inputs_hash(base, none, launcher), off)
+    # The APN-auth helper selection hashes the composer live: no helper tree is published yet. The first later commit
+    # that edits compose.py must freeze this commit's digest for it (HELPER_COMPOSE_SHA256), and then this turns False.
+    helper = deepcopy(resolved)
+    helper["version"] = "20.7"
+    helper["pin"]["modem"] = fixture.helper_pin()
+    nb_noperm = self.noperm_variant(self.modern_fixture(raylib_nb=True)[0])
+    launcher = compose.select_launcher_patch(self.repo, nb_noperm)
+    for family, patches in compose.APN_HELPER_PATCHES.items():
+      for apn_patch in patches:
+        with self.subTest(helper=apn_patch.name):
+          before = compose.inputs_hash(nb_noperm, helper, launcher, apn="auto", apn_patch=apn_patch, apn_family=family)
+          with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
+            after = compose.inputs_hash(nb_noperm, helper, launcher, apn="auto", apn_patch=apn_patch, apn_family=family)
+          self.assertNotEqual(before, after)
+          # --apn off with the same pin keeps its frozen digest.
+          off = compose.inputs_hash(nb_noperm, helper, launcher, apn_family=family)
+          with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
+            self.assertEqual(compose.inputs_hash(nb_noperm, helper, launcher, apn_family=family), off)
+
+  def test_helper_pin_inputs_are_recorded(self):
+    # The first 20.7 build's pin with the APN-auth helper block: fixed boot values, so only the helper's sha256, the
+    # helper patches and this composer (live) can move it. Recorded with the composer of the helper commit.
+    pin = json.loads((compose.ROOT / "scripts/fixtures/pin-20.7-first-build.json").read_text())
+    pin["modem"] = fixture.helper_pin()
+    resolved = {"mode": "pinned", "version": "20.7", "pin": pin}
+    inputs = {family: compose.inputs_hash("a" * 40, resolved, compose.LAUNCHER_NOPERM_PATCH, tether="apply", apn="auto",
+                                          apn_patch=compose.APN_HELPER_PATCHES[family][0], apn_family=family,
+                                          ui_patch=compose.UI_WORKER_PATCH, tether_patch=compose.TETHER_WORKER_PATCH)
+              for family in ("nightly", "release")}
+    self.assertEqual(inputs, HELPER_INPUTS)
 
   def test_published_release_identity_is_unchanged(self):
     # comma's release-mici-staging and release-tizi-staging 52b2b6265 (0.11.3), published by 47cddaad1 as be538ea5b.

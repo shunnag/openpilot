@@ -1,0 +1,39 @@
+{
+  "release_tag": "agnos-20.7-wpa3.8",
+  "tag": "wpa3.sae=8",
+  "derived_from": {
+    "boot_hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
+    "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
+    "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
+    "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+    "other_partitions": {
+      "xbl": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+      "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
+      "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+      "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
+      "devcfg": "f71df3a86958c093ba3969254c4db025187eef9385427f1ade946742939b43cc"
+    }
+  },
+  "boot": {
+    "name": "boot",
+    "url": "https://github.com/shunnag/openpilot/releases/download/agnos-20.7-wpa3.8/boot-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.img.xz",
+    "hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "hash_raw": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "size": 44075008,
+    "sparse": false,
+    "full_check": true,
+    "has_ab": true,
+    "ondevice_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "wpa_supplicant": {
+    "path": "userspace/wpa_supplicant",
+    "sha256": "139be31dde5f000d99af5f2692b792989bb3d6cbe332d662b2ddf822de89fd93",
+    "copyright": "userspace/wpa_supplicant.copyright",
+    "stock_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+  },
+  "modem": {
+    "override": "none",
+    "stock_sha256": "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1",
+    "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"
+  }
+}

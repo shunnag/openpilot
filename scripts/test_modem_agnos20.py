@@ -30,12 +30,18 @@ STOCK_205_REFERENCE = ROOT / "follow/reference/agnos20.5/modem.py"
 MODEM_206 = ROOT / "userspace/modem/agnos-20.6/modem.py"
 STOCK_206_SHA256 = "71b602d872b978781add8d50894f4904fbca757058f9cfeb505f7a9000add5b4"
 STOCK_206_REFERENCE = ROOT / "follow/reference/agnos20.6/modem.py"
-# AGNOS 20.7 stock modem.py from system c41b3d24 (agnos-builder c467c5e2, #769): no pppd; the modem brings data up
-# itself on its USB Ethernet (qcautoconnect, wwan0). The 20.7 pin ships no override for it.
+# The first AGNOS 20.7 build's stock modem.py (system c41b3d24, agnos-builder c467c5e2, #769: no pppd, ECM on wwan0).
+# Its {"override": "none"} decision is kept as a fixture form.
 STOCK_207_SHA256 = "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1"
+# The respun AGNOS 20.7 (openpilot #39488 head 010afbf7f, system 66727bc3, /BUILD c424d62ec): agnos-builder master
+# modem.py c00d5ef6 (#770 no-data reset, #775 lte.service merged, GPIO power) and modem.service with ExecStopPost.
+STOCK_207R_SHA256 = "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf"
+SERVICE_207R_SHA256 = "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
 STOCK_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.py"
+SERVICE_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.service"
+HELPER = ROOT / "userspace/modem/apn-auth-helper/apn_auth.py"
 BOOTLOADERS_207 = {
-  "xbl": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+  "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
   "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
 }
 APN_UI_FILES = ("openpilot/common/hardware/comma/apn_auth_store.py", "openpilot/selfdrive/ui/lib/modem_status.py",
@@ -51,6 +57,11 @@ def modem_pin():
 
 def modem_none_pin():
   return {"override": "none", "stock_sha256": STOCK_207_SHA256, "service_sha256": SERVICE_SHA256}
+
+
+def helper_pin():
+  return {"helper": "apn-auth", "path": str(HELPER.relative_to(ROOT)), "sha256": hashlib.sha256(HELPER.read_bytes()).hexdigest(),
+          "stock_sha256": STOCK_207R_SHA256, "service_sha256": SERVICE_207R_SHA256}
 
 
 class TestModemPin(unittest.TestCase):
@@ -358,7 +369,8 @@ class TestAgnos20Compose(unittest.TestCase):
 
   def real_207_fixture(self, pin):
     # The fixture's agnos.py is not #39488's blob 124f74ef: the real head passes G3 in the follow run, not offline.
-    upstream, _ = self.modern_fixture()
+    # 20.7 trees use raylib_nb, which the helper's APN UI forms need.
+    upstream, _ = self.modern_fixture(raylib_nb=True)
     agnos_py = compose.git(self.repo, "rev-parse", f"{upstream}:{compose.AGNOS_PY}").decode().strip()
     pin = deepcopy(pin)
     pin["derived_from"]["agnos_py_blob"] = agnos_py
@@ -375,10 +387,11 @@ class TestAgnos20Compose(unittest.TestCase):
 
   def test_real_207_pin_g2_hashes_and_g8_probe(self):
     pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
+    # The respun 20.7 of #39488 head 010afbf7f.
     self.assertEqual(pin["derived_from"], {
-      "boot_hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
-      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
-      "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
+      "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
+      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
+      "system_hash_raw": "66727bc3ae109191ccc1b037c05e106bac1692acfe27847f0365825d1b9a5ee0",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
       "other_partitions": {**compose.manifest_other_partitions(json.loads((compose_fixture.REF / compose.MANIFEST).read_text())),
                            **BOOTLOADERS_207},
@@ -401,46 +414,66 @@ class TestAgnos20Compose(unittest.TestCase):
         self.assertIn(f"G2: FAIL: upstream {name}.hash_raw differs from derived_from ({pin['derived_from'][f'{name}_hash_raw']})",
                       result.stderr)
 
-  def test_real_207_pin_ships_no_override_and_no_apn_ui(self):
+  def test_real_207_pin_ships_the_apn_helper(self):
     pins = json.loads((ROOT / "agnos/pins.json").read_text())
     pin = pins["20.7"]
     self.assertEqual((pin["tag"], pin["release_tag"]), ("wpa3.sae=8", "agnos-20.7-wpa3.8"))
-    self.assertEqual(pin["modem"], modem_none_pin())
+    self.assertEqual(pin["modem"], helper_pin())
     self.assertEqual(hashlib.sha256(STOCK_207_REFERENCE.read_bytes()).hexdigest(), pin["modem"]["stock_sha256"])
-    self.assertEqual(hashlib.sha256((ROOT / "follow/reference/agnos20/modem.service").read_bytes()).hexdigest(),
-                     pin["modem"]["service_sha256"])
-    # Why there is no override yet: stock 20.7 has no pppd and no APN authentication for a fork hunk to hook into.
+    self.assertEqual(hashlib.sha256(SERVICE_207_REFERENCE.read_bytes()).hexdigest(), pin["modem"]["service_sha256"])
+    # The probe of the pinned system recorded the same stock modem.py and modem.service.
+    probe = json.loads((ROOT / "agnos/auto/system_probe.json").read_text())[pin["derived_from"]["system_hash_raw"]]
+    self.assertEqual((probe["stock_modem_sha256"], probe["modem_service_sha256"]), (STOCK_207R_SHA256, SERVICE_207R_SHA256))
+    # Stock 20.7 has no pppd and no APN authentication; it owns the modem's power (#775) and resets it without data (#770).
     stock = STOCK_207_REFERENCE.read_text()
     for absent in ("pppd", "PPP_PORT", "CGAUTH", "QICSGP", '"registration"'):
       self.assertNotIn(absent, stock)
-    for present in ('\'"qcautoconnect"\': "1"', 'IFACE = "wwan0"', 'self._read_param("GsmApn")'):
+    for present in ('\'"qcautoconnect"\': "1"', 'IFACE = "wwan0"', 'self._read_param("GsmApn")', "def _power_on(self):",
+                    'if cid != [["IP", self._apn]]:', "RESET_AFTER_MIN, RESET_AFTER_MAX = 300.0, 3600.0"):
       self.assertIn(present, stock)
-    # Only the stock modem.py changed: the supplicant and modem.service are those of 20.6.
     self.assertEqual(pin["wpa_supplicant"], pins["20.6"]["wpa_supplicant"])
-    self.assertEqual(pin["modem"]["service_sha256"], pins["20.6"]["modem"]["service_sha256"])
     upstream, resolved = self.real_207_fixture(pin)
     pin_file = self.work / "real-20.7-modem.json"
     pin_file.write_text(json.dumps(resolved))
+    helper_sha = pin["modem"]["sha256"]
     for family in ("nightly", "release"):
       with self.subTest(family=family):
+        patch_name = f"apn-auth-{family}-agnos20-helper.patch"
         result = self.cli("gates.py", upstream, "--skip-download", "--tether", "apply", "--apn", "auto",
                           "--apn-family", family, pin_file=pin_file)
         self.assertIn("G3: OK: agnos.py blob matches and launcher patch launcher-wpa3-noperm.patch applies\n", result.stdout)
-        self.assertIn("G5: SKIP: APN-auth UI left out: AGNOS 20.7 pins no modem override\n", result.stdout)
-        self.assertIn("G9: OK: AGNOS 20.7 " + LEFT_OUT_G9, result.stdout)
-        commit, _ = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto", apn_family=family)
-        for path in (*APN_UI_FILES, compose.MODEM_PATH):
-          self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", path), path)
+        self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
+        self.assertIn(f"G9: OK: AGNOS 20.7 APN UI with pinned APN-auth helper {helper_sha[:9]}; stock modem.py contract holds "
+                      "on reviewed 88c026da9\n", result.stdout)
+        commit, inputs = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto", apn_family=family)
+        self.assertEqual(inputs, compose.compose_inputs(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto",
+                                                        apn_family=family))
+        for path in (*APN_UI_FILES, compose.APN_HELPER_PATH):
+          self.assertTrue(compose.git(self.repo, "ls-tree", commit, "--", path), path)
+        self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", compose.MODEM_PATH))
+        self.assertEqual(compose.blob(self.repo, commit, compose.APN_HELPER_PATH), HELPER.read_bytes())
+        self.assertTrue(compose.git(self.repo, "ls-tree", commit, "--", compose.APN_HELPER_PATH).startswith(b"100644 blob "))
         launch = compose.blob(self.repo, commit, "launch_env.sh")
         self.assertEqual(compose.launch_values(launch), ("20.7", "wpa3.sae=8", pin["boot"]["hash_raw"],
                                                          pin["wpa_supplicant"]["stock_sha256"]))
-        self.assertEqual(compose.modem_values(launch, empty=True), ("", "", ""))
+        self.assertEqual(compose.helper_values(launch), (helper_sha, STOCK_207R_SHA256))
+        self.assertNotIn(b"WPA3_MODEM_", launch)
+        launcher = compose.blob(self.repo, commit, "launch_chffrplus.sh")
+        self.assertIn(b"  wpa3_supplicant_override\n  wpa3_apn_helper\n}\n", launcher)
+        self.assertNotIn(b"wpa3_modem_override", launcher)
         compose.check_modem_bundle(self.repo, commit, resolved, required=True)
         message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
         self.assertIn("WPA3-AGNOS: agnos-20.7-wpa3.8\nWPA3-Pin: pinned 20.7\n", message)
-        self.assertIn("WPA3-APN-Patch: off (AGNOS 20.7 pins no modem override)\n", message)
+        self.assertIn(f"WPA3-APN-Patch: {patch_name} applied\n", message)
         manifest = json.loads(compose.blob(self.repo, commit, compose.MANIFEST))
         self.assertEqual(next(entry for entry in manifest if entry["name"] == "boot"), pin["boot"])
+    # The composed launcher function passes the launcher shell test.
+    launcher_file = self.work / "apn-helper-launcher.sh"
+    launcher_file.write_bytes(compose.blob(self.repo, commit, "launch_chffrplus.sh"))
+    result = subprocess.run(["bash", str(ROOT / "scripts/test_wpa3_apn_helper.sh"), str(launcher_file), str(self.work)],
+                            text=True, capture_output=True, timeout=120)
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    self.assertIn("PASS: wpa3_apn_helper launcher", result.stdout)
 
   def check_real_pin_g2_hashes_and_g8_probe(self, version, expected):
     upstream, _ = self.modern_fixture()
@@ -597,6 +630,297 @@ class TestAgnos20Compose(unittest.TestCase):
                             text=True, capture_output=True, timeout=30)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn("PASS: wpa3_modem_override", result.stdout)
+
+
+class TestApnHelperBundle(unittest.TestCase):
+  setUpClass = classmethod(compose_fixture.TestCompose.setUpClass.__func__)
+  cli = classmethod(compose_fixture.TestCompose.cli.__func__)
+  variant_many = compose_fixture.TestCompose.variant_many
+  variant = compose_fixture.TestCompose.variant
+  v0112_variant = compose_fixture.TestCompose.v0112_variant
+  snd_variant = compose_fixture.TestCompose.snd_variant
+  noperm_variant = compose_fixture.TestCompose.noperm_variant
+  apn_upstream = compose_fixture.TestCompose.apn_upstream
+  modern_fixture = TestAgnos20Compose.modern_fixture
+  real_207_fixture = TestAgnos20Compose.real_207_fixture
+
+  def helper_fixture(self):
+    return self.real_207_fixture(json.loads((ROOT / "agnos/pins.json").read_text())["20.7"])
+
+  def copy_pin(self, directory, text):
+    source = Path(directory) / f"apn_auth_{hashlib.sha256(text.encode()).hexdigest()[:8]}.py"
+    source.write_text(text)
+    return {"modem": {**helper_pin(), "path": str(source.relative_to(ROOT)), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}}
+
+  def test_helper_form_is_strict(self):
+    pin = json.loads((ROOT / "agnos/pins.json").read_text())["19.9"]
+    compose.validate_pin("20.7", {**pin, "modem": helper_pin()})
+    compose.validate_modem(helper_pin())
+    self.assertTrue(compose.modem_helper({"modem": helper_pin()}))
+    for value in (modem_pin(), modem_none_pin(), None, []):
+      self.assertFalse(compose.modem_helper({"modem": value}))
+    self.assertFalse(compose.modem_helper({}))
+    reason = "APN-auth helper object must be exactly"
+    missing = {key: value for key, value in helper_pin().items() if key != "service_sha256"}
+    for value in ({**helper_pin(), "helper": "apn"}, {**helper_pin(), "helper": None}, {**helper_pin(), "extra": 1}, missing,
+                  {"helper": "apn-auth"}):
+      with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+        compose.validate_pin("20.7", {**pin, "modem": value})
+    with self.assertRaisesRegex(ValueError, "without an override must be exactly"):
+      compose.validate_pin("20.7", {**pin, "modem": {**helper_pin(), "override": "none"}})
+    for key in ("sha256", "stock_sha256", "service_sha256"):
+      for value in (None, 3, "", "g" * 64, "f" * 63, "f" * 64 + "\n"):
+        with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"modem.{key}.*SHA-256"):
+          compose.validate_pin("20.7", {**pin, "modem": {**helper_pin(), key: value}})
+    for value in (None, "", ".", "../outside", "/tmp/apn_auth.py", "bad\0path"):
+      with self.subTest(path=value), self.assertRaises(ValueError):
+        compose.validate_pin("20.7", {**pin, "modem": {**helper_pin(), "path": value}})
+    with self.assertRaisesRegex(ValueError, "not a modem override"):
+      compose.modem_source({"modem": helper_pin()})
+    with self.assertRaisesRegex(ValueError, "ships no APN-auth helper"):
+      compose.helper_source({"modem": modem_pin()})
+    self.assertFalse(compose.apn_ui_left_out({"mode": "pinned", "version": "20.7", "pin": {"modem": helper_pin()}}, "auto"))
+
+  def test_helper_source_allowlists_imports_at_commands_and_literals(self):
+    self.assertEqual(compose.helper_source({"modem": helper_pin()}), HELPER.read_bytes())
+    with self.assertRaisesRegex(ValueError, "APN-auth helper SHA-256 differs from pin"):
+      compose.helper_source({"modem": {**helper_pin(), "sha256": "0" * 64}})
+    base = HELPER.read_text()
+    cases = (
+      ('X = "AT+COPS=0"\n', "forbidden 'COPS'"), ('X = "AT+CFUN=0"\n', "forbidden 'CFUN=0'"),
+      ('X = "AT+QNETDEVCTL=3,1,0"\n', "forbidden 'QNETDEVCTL'"), ("X = 'AT+QCFG=\"usbnet\",1'\n", "forbidden 'QCFG'"),
+      ('X = "AT+CGDCONT?"\n', "forbidden 'CGDCONT'"), ('X = "/dev/modem_at1"\n', "forbidden 'modem_at1'"),
+      ('X = ["sudo", "tee"]\n', "forbidden 'sudo'"), ("X = f'{PORT}+COPS'\n", "forbidden 'COPS'"),
+      ("import subprocess\n", "import outside its allowlist"), ("from urllib import request\n", "import outside its allowlist"),
+      ("import socket\n", "import outside its allowlist"), ("import logging\n", "import outside its allowlist"),
+      ('X = "AT+QICSGP=2"\n', "AT command outside its allowlist"), ('X = "AT+CGAUTH=2,0"\n', "AT command outside its allowlist"),
+      ('X = "ATZ"\n', "AT command outside its allowlist"), ('X = b"AT+CMEE=0"\n', "AT command outside its allowlist"),
+      ("X = f'AT+QICSGP=1,3,\"{PORT}\"'\n", "AT f-string outside its allowlist"),
+      ("X = f'AT+QICSGP=2,1,\"{PORT}\"'\n", "AT f-string outside its allowlist"),
+      ("X = f'AT+CGAUTH=2,{PORT}'\n", "AT f-string outside its allowlist"),
+      ("X = f'AT+CFUN={PORT}'\n", "AT f-string outside its allowlist"),
+    )
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as directory:
+      for added, reason in cases:
+        with self.subTest(added=added), self.assertRaisesRegex(ValueError, reason):
+          compose.helper_source(self.copy_pin(directory, base + "\n" + added))
+      # Comments are not strings: they may name what the helper never sends.
+      compose.helper_source(self.copy_pin(directory, base + "\n# never: sudo, QCFG, COPS, CGDCONT, QNETDEVCTL, CFUN=0, modem_at1\n"))
+      for literal in compose.APN_HELPER_LITERALS:
+        with self.subTest(literal=literal), self.assertRaisesRegex(ValueError, "lacks " + literal):
+          changed = base.replace(f' = "{literal}"\n', ' = "/elsewhere"\n', 1)
+          self.assertNotEqual(changed, base)
+          compose.helper_source(self.copy_pin(directory, changed))
+
+  def test_stock_contract_on_the_reviewed_copy(self):
+    self.assertEqual(compose.stock_contract({"modem": helper_pin()}), STOCK_207_REFERENCE)
+    with self.assertRaisesRegex(ValueError, "no reviewed stock modem.py with SHA-256 0{64}"):
+      compose.stock_contract({"modem": {**helper_pin(), "stock_sha256": "0" * 64}})
+    stock = STOCK_207_REFERENCE.read_text()
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as directory:
+      folder = Path(directory) / "follow/reference/changed"
+      folder.mkdir(parents=True)
+      for text, reason in ((stock + "\n# AT+CGAUTH=1,0\n", "handles APN auth itself"),
+                           (stock.replace("WEBBING_ICCID_PREFIX = 1", "x") + "\n# QICSGP\n", "handles APN auth itself"),
+                           (stock.replace("\nDIAL_CID = 1\n", "\nDIAL_CID = 2\n"), "lacks DIAL_CID = 1"),
+                           (stock.replace('AT_LOCK = "/dev/shm/modem.lock"', 'AT_LOCK = "/dev/shm/lpa.lock"'), 'lacks AT_LOCK'),
+                           (stock.replace("self._silent_since = None", "self._quiet = None"), "lacks self._silent_since = None")):
+        with self.subTest(reason=reason):
+          (folder / "modem.py").write_text(text)
+          with patch.object(compose, "ROOT", Path(directory)), self.assertRaisesRegex(ValueError, reason):
+            compose.stock_contract({"modem": {**helper_pin(), "stock_sha256": hashlib.sha256(text.encode()).hexdigest()}})
+
+  def test_apn_ui_forms_differ_from_nb_only_in_the_two_new_files(self):
+    two = {"openpilot/common/hardware/comma/apn_auth_store.py", "openpilot/selfdrive/ui/lib/modem_status.py"}
+    def hunks(path):
+      parts = path.read_text().split("\ndiff --git a/")[1:]
+      return {part.split(" ", 1)[0]: part for part in parts}
+    for nb, helper in ((compose.APN_AGNOS20_PATCHES["nightly"][1], compose.APN_HELPER_PATCHES["nightly"][0]),
+                       (compose.APN_AGNOS20_PATCHES["release"][1], compose.APN_HELPER_PATCHES["release"][0]),
+                       (compose.APN_RELEASE_EXPMODE_PATCH, compose.APN_HELPER_PATCHES["release"][1])):
+      with self.subTest(helper=helper.name):
+        old, new = hunks(nb), hunks(helper)
+        self.assertEqual(set(old), set(new))
+        for path in old:
+          self.assertEqual(old[path] == new[path], path not in two, path)
+        store = new["openpilot/common/hardware/comma/apn_auth_store.py"]
+        self.assertIn("/run/wpa3_apn_helper_state", store)
+        self.assertNotIn("/run/wpa3_modem_state", store)
+
+  def test_registry_is_chosen_by_the_pin_form(self):
+    upstream, resolved = self.helper_fixture()
+    with compose.temporary_index(self.repo, upstream) as (env, _):
+      compose.apply_ui(self.repo, env)
+      compose.apply_tether(self.repo, env)
+      tree = compose.git(self.repo, "write-tree", env=env).decode().strip()
+    for family in ("nightly", "release"):
+      with self.subTest(family=family):
+        self.assertEqual(compose.select_apn_patch(self.repo, tree, family), compose.APN_AGNOS20_PATCHES[family][1])
+        helper = compose.APN_HELPER_PATCHES[family][0]
+        self.assertEqual(compose.select_apn_patch(self.repo, tree, family, helper=True), helper)
+        with compose.temporary_index(self.repo, tree) as (env, _):
+          compose.git(self.repo, "apply", "--cached", str(helper), env=env)
+          applied = compose.git(self.repo, "write-tree", env=env).decode().strip()
+        for selected in (False, True):
+          with self.assertRaisesRegex(ValueError, "APN patch already upstream"):
+            compose.select_apn_patch(self.repo, applied, family, helper=selected)
+    # A pyray tree has no helper form: the helper pin holds at G5.
+    pyray, _ = self.modern_fixture()
+    pyray = self.variant_many({"launch_env.sh": compose.blob(self.repo, pyray, "launch_env.sh").replace(b'"20.1"', b'"20.7"')}, pyray)
+    with self.assertRaisesRegex(ValueError, "no APN patch applies"):
+      compose.select_apn_patch(self.repo, self.stacked(pyray), "nightly", helper=True)
+
+  def stacked(self, upstream):
+    with compose.temporary_index(self.repo, upstream) as (env, _):
+      compose.apply_ui(self.repo, env)
+      return compose.git(self.repo, "write-tree", env=env).decode().strip()
+
+  def edited(self, commit, changes=(), removals=()):
+    with compose.temporary_index(self.repo, commit) as (env, _):
+      for path, data, mode in changes:
+        compose.put_blob(self.repo, env, path, data, mode=mode)
+      for path in removals:
+        compose.git(self.repo, "update-index", "--index-info", data=b"0 " + b"0" * 40 + b"\t" + path.encode() + b"\n", env=env)
+      return compose.git(self.repo, "write-tree", env=env).decode().strip()
+
+  def test_bundle_check_rejects_every_partial_or_mixed_tree(self):
+    upstream, resolved = self.helper_fixture()
+    commit, _ = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto")
+    compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+    store_path = "openpilot/common/hardware/comma/apn_auth_store.py"
+    store = compose.blob(self.repo, commit, store_path)
+    launcher = compose.blob(self.repo, commit, "launch_chffrplus.sh")
+    launch = compose.blob(self.repo, commit, "launch_env.sh")
+    cases = (
+      ((), (compose.APN_HELPER_PATH,), "the APN UI and the APN-auth helper must ship together"),
+      ((), (store_path,), "the APN UI and the APN-auth helper must ship together"),
+      (((compose.APN_HELPER_PATH, b"# other\n", "100644"),), (), "must be the pinned helper with mode 100644"),
+      (((compose.APN_HELPER_PATH, HELPER.read_bytes(), "100755"),), (), "must be the pinned helper with mode 100644"),
+      (((compose.MODEM_PATH, MODEM.read_bytes(), "100644"),), (), "wpa3/modem.py must not ship with the APN-auth helper"),
+      ((("launch_env.sh", launch.replace(STOCK_207R_SHA256.encode(), b"0" * 64), "100644"),), (), "launch values differ from pin"),
+      ((("launch_env.sh", launch + b'export WPA3_MODEM_SHA256=""\n', "100644"),), (), "must not carry modem override values"),
+      (((store_path, store.replace(b"/run/wpa3_apn_helper_state", b"/run/wpa3_modem_state"), "100644"),), (),
+       "requires the helper form of the APN UI"),
+      ((("launch_chffrplus.sh", launcher.replace(b"  wpa3_apn_helper\n}", b"}"), "100755"),), (),
+       "requires launcher-apn-helper patch"),
+    )
+    for changes, removals, reason in cases:
+      with self.subTest(reason=reason, changes=[c[0] for c in changes], removals=removals):
+        tree = self.edited(commit, changes, removals)
+        with self.assertRaisesRegex(ValueError, reason):
+          compose.check_modem_bundle(self.repo, tree, resolved, required=True)
+    # Pins of the other forms never accept a helper in the tree.
+    for modem in (modem_pin(), modem_none_pin()):
+      other = deepcopy(resolved)
+      other["pin"]["modem"] = modem
+      with self.subTest(form=sorted(modem)), self.assertRaisesRegex(ValueError, "wpa3/apn_auth.py ships only with an APN-auth helper pin"):
+        compose.check_modem_bundle(self.repo, commit, other)
+    # --apn off ships neither the UI nor the helper, and the launcher has no helper function.
+    off, off_inputs = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply")
+    for path in (*APN_UI_FILES, compose.APN_HELPER_PATH, compose.MODEM_PATH):
+      self.assertFalse(compose.git(self.repo, "ls-tree", off, "--", path), path)
+    self.assertNotIn(b"wpa3_apn_helper", compose.blob(self.repo, off, "launch_chffrplus.sh"))
+    compose.check_modem_bundle(self.repo, off, resolved)
+    # The old override path is not an allowed change for a helper pin.
+    with compose.temporary_index(self.repo, commit) as (env, scratch):
+      compose.put_blob(self.repo, env, "openpilot/common/hardware/comma/modem.py", b"pass\n", mode="100644")
+      tree = compose.git(self.repo, "write-tree", env=env).decode().strip()
+      with self.assertRaisesRegex(ValueError, "unexpected composed change"):
+        compose.post_checks(self.repo, upstream, tree, resolved, scratch, "applied", "applied")
+
+  def test_ui_helper_form_status_texts(self):
+    import sys
+    import types
+    upstream, _ = self.helper_fixture()
+    with compose.temporary_index(self.repo, upstream) as (env, _):
+      compose.apply_ui(self.repo, env)
+      compose.git(self.repo, "apply", "--cached", str(compose.APN_HELPER_PATCHES["nightly"][0]), env=env)
+      store_source = compose.git(self.repo, "show", ":openpilot/common/hardware/comma/apn_auth_store.py", env=env)
+      status_source = compose.git(self.repo, "show", ":openpilot/selfdrive/ui/lib/modem_status.py", env=env)
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as directory:
+      store = types.ModuleType("apn_auth_store")
+      with patch.dict(os.environ, {"APN_AUTH_STORE_DIR": directory}):
+        exec(store_source, store.__dict__)
+      store.HELPER_STATE, store.HELPER_STATUS = f"{directory}/state", f"{directory}/status"
+      self.assertEqual((store.helper_state(), store.helper_status(), store.store_gen()), ("", {}, None))
+      store.write("chap", "a@b_$.c", "Zq7-dummy-3f9")
+      gen = store.store_gen()
+      self.assertRegex(gen, "^[0-9a-f]{16}$")
+      # The helper computes the same generation from the same file.
+      helper_module = runpy.run_path(str(HELPER))
+      with patch.dict(helper_module["store_gen"].__globals__, {"STORE": store.STORE_PATH}):
+        self.assertEqual(helper_module["store_gen"](), gen)
+      Path(store.HELPER_STATE).write_text("inactive disabled\n")
+      clock = [100.0]
+      with patch.object(store.time, "monotonic", lambda: clock[0]):
+        self.assertTrue(store.modem_inactive())
+        Path(store.HELPER_STATE).write_text("active ff396e53a stock-reviewed\n")
+        self.assertTrue(store.modem_inactive())   # cached for one second: the layouts call it every frame
+        clock[0] += 1.0
+        self.assertFalse(store.modem_inactive())
+      package = {name: types.ModuleType(name) for name in ("openpilot", "openpilot.common", "openpilot.common.hardware",
+                                                            "openpilot.common.hardware.comma")}
+      package["openpilot.common.hardware.comma"].apn_auth_store = store
+      package["openpilot.common.hardware.comma.apn_auth_store"] = store
+      with patch.dict(sys.modules, package):
+        status = types.ModuleType("modem_status")
+        exec(status_source, status.__dict__)
+      state = {"state": "CONNECTED", "connected": True, "iccid": "8900000000000000001", "mcc_mnc": "001010",
+               "modem_version": "EG916QGLLGR01A05M04", "network_type": "lte", "operator": "TEST", "signal_strength": 20}
+      launcher = "active ff396e53a stock-reviewed"
+      info = {"gen": gen, "now": 50.0, "apn": "", "branch": "nightly", "commit": "0" * 40, "uptime_s": 50}
+      def helper(status_value, detail=None, **extra):
+        return {"v": 1, "gen": gen, "mode": "chap", "modem": "eg916", "status": status_value, "detail": detail,
+                "readback": {"protocol": True, "user": True, "password": None}, "data": True, "resets_boot": 0,
+                "first": {"agnos": "20.7", "found": "present", "outcome": "applied/present"}, "at": 41.2, "deadline": 581.2,
+                "running": False, **extra}
+      chap = ("chap", "a@b_$.c", "Zq7-dummy-3f9")
+      for args, expected in (
+        ((state, chap, helper("applied", "present"), launcher, info), "chap applied (found in modem)"),
+        ((state, chap, helper("applied", "reset"), launcher, info), "chap applied (written, modem restarted)"),
+        (({**state, "connected": False}, chap, helper("applied", "written"), launcher, info),
+         "chap applied (written); no data: check user name and password"),
+        ((state, chap, helper("pending", "call-up"), launcher, info), "chap saved in modem, applies after restart"),
+        ((state, chap, helper("pending", "budget"), launcher, info), "chap saved in modem, reboot to apply"),
+        ((state, ("none", "", ""), helper("applied", "present", mode="none"), launcher, info), "off (modem clear)"),
+        ((state, chap, helper("lost-after-reset"), launcher, info), "error: modem lost the setting after restart"),
+        ((state, chap, helper("error", "at-timeout"), launcher, info), "error (at-timeout)"),
+        ((state, chap, helper("applied", "present", modem="eg25"), launcher, info),
+         "chap applied (found in modem); comma 3X: unverified"),
+        ((state, chap, helper("applied", "present", gen="0" * 16), launcher, info), "not applied yet (settings changed)"),
+        ((state, chap, helper("working", "data-wait", running=True), launcher, info), "working (data-wait)"),
+        ((state, chap, helper("working", "lock", running=True), launcher, {**info, "now": 600.0}), "helper stopped unexpectedly"),
+        ((state, chap, {}, launcher, info), "not checked yet"),
+        ((state, chap, helper("applied", "present"), "inactive stock-changed", info), "unavailable (stock-changed)"),
+        ((state, ("", "", ""), {}, launcher, info), "off"),
+        (({**state, "modem_version": "EG25GGBR07A08M2G"}, chap, {}, launcher, info), "not checked yet; comma 3X: unverified"),
+        (({**state, "modem_version": "EG25GGBR07A08M2G"}, chap, helper("applied", "present"), "inactive disabled", info),
+         "unavailable (disabled); comma 3X: unverified"),
+        (({**state, "modem_version": "EG25GGBR07A08M2G"}, ("", "", ""), {}, launcher, info), "off"),
+      ):
+        with self.subTest(expected=expected):
+          lines = status.status_lines(*args)
+          self.assertEqual(dict(lines)["APN auth"], expected)
+          text = repr(lines)
+          for secret in ("a@b_$.c", "Zq7-dummy-3f9", "8900000000000000001", "001010"):
+            self.assertNotIn(secret, text)
+      lines = dict(status.status_lines(state, chap, helper("applied", "present"), launcher, info))
+      self.assertEqual(lines["Readback"], "protocol yes, user yes, password n/a")
+      self.assertEqual(lines["First check on 20.7"], "present -> applied/present")
+      self.assertEqual(lines["User / password"], "7 chars, @ yes / set yes")
+      self.assertEqual(lines["SIM"], "present yes, comma SIM no")
+      self.assertEqual(lines["MCC-MNC"], "00101")
+
+  def test_helper_launcher_stacks_on_the_20x_launcher_variants(self):
+    upstream, resolved = self.helper_fixture()
+    release = self.variant_many({"launch_chffrplus.sh": (compose_fixture.RELEASE_REF / "launch_chffrplus.sh").read_bytes()}, upstream)
+    for base in (upstream, release):
+      with self.subTest(launcher=compose.select_launcher_patch(self.repo, base).name):
+        commit, _ = compose.compose(self.repo, base, deepcopy(resolved), apn="auto")
+        compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+        with compose.temporary_index(self.repo, commit) as (env, _):
+          with self.assertRaises(subprocess.CalledProcessError):
+            compose.git(self.repo, "apply", "--cached", "--check", str(compose.MODEM_LAUNCHER_PATCH), env=env)
 
 
 class TestModemAuth(unittest.TestCase):

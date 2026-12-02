@@ -102,8 +102,10 @@ def inspect(raw, directory, debugfs=None):
             'debugfs: ' + result.stderr.strip())
     return result.stdout
 
-  def dump(source, name, maximum):
-    stat = debug('stat ' + source)
+  def dump(source, name, maximum, optional=False):
+    stat = debug('stat ' + source, allow_missing=optional)
+    if optional and not stat:
+      return None
     size = re.search(r'\bSize:\s+(\d+)', stat)
     require(size and 0 < int(size[1]) <= maximum and 'Type: regular' in stat, 'invalid inode: ' + source)
     target = directory / name
@@ -129,8 +131,13 @@ def inspect(raw, directory, debugfs=None):
       children = debug('ls -p /lib/modules/' + fields[5])
       modules |= any(len(row.split('/')) > 5 and row.split('/')[5] not in ('.', '..', '')
                      for row in children.splitlines())
+  # v2: the stock modem helper and its unit (AGNOS &gt;= 20). A derived pin holds when they differ from its base
+  # pin's modem block; null means the image does not ship the file.
+  modem = {key: None if data is None else hashlib.sha256(data).hexdigest() for key, data in (
+    ('stock_modem_sha256', dump('/usr/comma/modem.py', 'stock-modem.py', 4 * BLOCK, optional=True)),
+    ('modem_service_sha256', dump('/usr/lib/systemd/system/modem.service', 'modem.service', BLOCK, optional=True)))}
   return {'stock_wpa_sha256': hashlib.sha256(binary).hexdigest(), 'dpkg_version': versions[0],
-          'changelog_head': head, 'kernel_modules_present': modules, 'probed_by': 'system_probe.py v1'}
+          'changelog_head': head, 'kernel_modules_present': modules, **modem, 'probed_by': 'system_probe.py v2'}
 
 
 def probe(stream, expect_hash, expect_raw, *, keep=None, debugfs=None):

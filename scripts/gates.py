@@ -9,6 +9,7 @@ import sys
 from boot_download import fetch_boot
 from compose import AGNOS_PY, MANIFEST, apply_tether, apply_ui, blob, error_text, git, launch_values, load_pin, resolve_commit, select_apn_patch, select_launcher_patch, supplicant_files, temporary_index
 from compose import agnos20, agnos_py_blobs, apn_ui_left_out, apply_modem_bundle, check_modem_bundle, check_other_partitions, select_tether_patch, select_ui_patch
+from compose import modem_helper
 from follow_state import load, mode_value, resolve_supplicant
 
 
@@ -101,7 +102,7 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
       if left_out:
         print(f"G5: SKIP: APN-auth UI left out: AGNOS {version} pins no modem override", flush=True)
       elif apn == "auto":
-        apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family)
+        apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family, helper=modem_helper(pin))
         print(f"G5: OK: APN patch {apn_patch.name} applies cleanly", flush=True)
       if agnos20(version):
         gate = "G9"
@@ -114,6 +115,12 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
         if left_out:
           print(f"G9: OK: AGNOS {version} pins no modem override: no APN-auth UI or wpa3/modem.py; "
                 "the modem launcher has empty pins (inactive unpinned)", flush=True)
+        elif apn == "auto" and modem_helper(pin):
+          line = (f"G9: OK: AGNOS {version} APN UI with pinned APN-auth helper {pin['modem']['sha256'][:9]}; "
+                  f"stock modem.py contract holds on reviewed {pin['modem']['stock_sha256'][:9]}")
+          if resolved["mode"] == "derived":
+            line += "; derived pin: pins.py derives it only when the probed stock modem.py and modem.service are the base pin's"
+          print(line, flush=True)
         else:
           print("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified" if apn == "auto"
                 else "G9: OK: no unbundled AGNOS-20 APN UI", flush=True)

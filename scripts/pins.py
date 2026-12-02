@@ -10,8 +10,8 @@ import re
 import sys
 
 from boot_download import check_boot_url, fetch_boot
-from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, check_other_partitions, error_text, launch_values, pin_description, resolve_commit, validate_pin
-from follow_state import FollowNeeded, follow_exit, load, merged_pins, mode_value, resolve_supplicant, validate
+from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, check_other_partitions, error_text, launch_values, modem_helper, pin_description, resolve_commit, validate_pin
+from follow_state import FollowNeeded, check_modem_probe, follow_exit, load, merged_pins, mode_value, resolve_supplicant, validate
 from kernel_equiv import equivalent, has_rsnxe, native_sae
 
 
@@ -110,6 +110,9 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
     agnos_py = git_blob_id(reader(AGNOS_PY))
     if agnos_py not in agnos_py_blobs(origin):
       raise ValueError(f"agnos.py changed since {base}: {agnos_py}")
+    if modem_helper(pin):
+      # The helper block was reviewed for one stock modem.py and modem.service: hold unless the probe shows the same.
+      check_modem_probe(pin["modem"], partition(manifest, "system")["hash_raw"], state)
     derived = deepcopy(pin)
     derived["derived_from"] = {
       "boot_hash_raw": boot["hash_raw"],

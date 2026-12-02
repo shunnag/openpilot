@@ -1,0 +1,129 @@
+Subject: [PATCH] Run the AGNOS 20.7 APN-auth helper beside stock modem.py
+
+diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
+--- a/launch_chffrplus.sh
++++ b/launch_chffrplus.sh
+@@ -153,6 +153,104 @@
+   return 0
+ }
+ 
++function wpa3_apn_helper {
++  local helper="${WPA3_APN_HELPER_BIN:-$DIR/wpa3/apn_auth.py}"
++  local stock="${WPA3_APN_HELPER_STOCK:-/usr/comma/modem.py}"
++  local disabled="${WPA3_APN_HELPER_DISABLED:-/data/wpa3_apn_helper_disabled}"
++  local state_path="${WPA3_APN_HELPER_STATE:-/run/wpa3_apn_helper_state}"
++  local unit_dir="${WPA3_APN_HELPER_UNIT_DIR:-/run/systemd/system}"
++  local store_dir="${WPA3_APN_HELPER_STORE_DIR:-/data/apn_auth}"
++  local data_dir="${WPA3_APN_HELPER_DATA_DIR:-/data/wpa3_apn_helper}"
++  local python="${WPA3_APN_HELPER_PYTHON:-/usr/bin/python3}"
++  local helper_hash stock_hash review literal path service path_unit
++
++  # Only paths go into sudo command lines (sudo logs them); the helper reads the credentials itself.
++  function wpa3_apn_helper_state {
++    printf '%s\n' "$*" | sudo tee "$state_path" >/dev/null || echo "WPA3: cannot write apn helper state"
++    echo "WPA3: apn helper $*"
++  }
++  if [ -z "${WPA3_APN_HELPER_SHA256:-}" ] || [ -z "${WPA3_APN_HELPER_STOCK_SHA256:-}" ]; then
++    wpa3_apn_helper_state inactive unpinned
++    return 0
++  fi
++  if [ -e "$disabled" ]; then
++    wpa3_apn_helper_state inactive disabled
++    return 0
++  fi
++  if [ ! -f "$helper" ] || [ ! -f "$stock" ]; then
++    wpa3_apn_helper_state inactive missing-file
++    return 0
++  fi
++  # These paths go into the unit files.
++  for path in "$helper" "$store_dir/settings.json" "$python"; do
++    if [[ ! "$path" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
++      wpa3_apn_helper_state inactive unit-path
++      return 0
++    fi
++  done
++  if ! helper_hash=$(sha256sum < "$helper") || ! stock_hash=$(sha256sum < "$stock"); then
++    wpa3_apn_helper_state inactive hash-error
++    return 0
++  fi
++  helper_hash="${helper_hash%% *}"
++  stock_hash="${stock_hash%% *}"
++  if [ "$helper_hash" != "$WPA3_APN_HELPER_SHA256" ]; then
++    wpa3_apn_helper_state inactive helper-hash
++    return 0
++  fi
++  # The helper shares stock's AT port, lock, state file and CID 1. A stock that handles APN auth itself wins.
++  if grep -Eq 'CGAUTH|QICSGP' "$stock"; then
++    wpa3_apn_helper_state inactive stock-manages-auth
++    return 0
++  fi
++  for literal in 'AT_PORT = "/dev/modem_at0"' 'STATE_PATH = "/dev/shm/modem"' 'AT_LOCK = "/dev/shm/modem.lock"' \
++                 'LOCK_NB' 'self._silent_since = None'; do
++    if ! grep -Fq -- "$literal" "$stock"; then
++      wpa3_apn_helper_state inactive stock-changed
++      return 0
++    fi
++  done
++  if ! grep -Fxq 'DIAL_CID = 1' "$stock"; then
++    wpa3_apn_helper_state inactive stock-changed
++    return 0
++  fi
++  review=stock-unreviewed
++  if [ "$stock_hash" = "$WPA3_APN_HELPER_STOCK_SHA256" ]; then
++    review=stock-reviewed
++  fi
++  # The store directory gives the .path unit a directory to watch; the data directory keeps the first-check record.
++  for path in "$store_dir" "$data_dir"; do
++    if [ ! -d "$path" ] && ! sudo install -d -o comma -g comma -m 0700 "$path"; then
++      wpa3_apn_helper_state inactive directory
++      return 0
++    fi
++  done
++  # Runtime units only: no [Install], gone after a reboot. No Restart=: the next boot or settings change retries.
++  printf -v service '%s\n' '[Unit]' 'Description=WPA3 fork: APN auth helper (CID 1 profile)' \
++    "ConditionPathExists=$store_dir/settings.json" '' '[Service]' 'Type=oneshot' 'User=comma' 'NoNewPrivileges=yes' \
++    "ExecStart=$python -I -u $helper" 'TimeoutStartSec=600'
++  printf -v path_unit '%s\n' '[Unit]' 'Description=WPA3 fork: run the APN auth helper when its settings change' '' \
++    '[Path]' "PathChanged=$store_dir/settings.json" 'Unit=wpa3-apn-auth.service'
++  # A second launcher run in the same boot finds the same units and starts nothing.
++  if ! cmp -s <(printf '%s' "$service") "$unit_dir/wpa3-apn-auth.service" ||
++     ! cmp -s <(printf '%s' "$path_unit") "$unit_dir/wpa3-apn-auth.path"; then
++    if ! printf '%s' "$service" | sudo tee "$unit_dir/wpa3-apn-auth.service" >/dev/null ||
++       ! printf '%s' "$path_unit" | sudo tee "$unit_dir/wpa3-apn-auth.path" >/dev/null ||
++       ! sudo systemctl daemon-reload; then
++      sudo rm -f "$unit_dir/wpa3-apn-auth.service" "$unit_dir/wpa3-apn-auth.path" || true
++      sudo systemctl daemon-reload || true
++      wpa3_apn_helper_state inactive unit-write
++      return 0
++    fi
++    if ! sudo systemctl restart --no-block wpa3-apn-auth.path || ! sudo systemctl start --no-block wpa3-apn-auth.service; then
++      wpa3_apn_helper_state inactive start
++      return 0
++    fi
++  fi
++  wpa3_apn_helper_state active "${helper_hash:0:9}" "$review"
++  return 0
++}
++
+ function agnos_init {
+   # TODO: move this to agnos
+   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
+@@ -179,6 +277,7 @@
+   fi
+ 
+   wpa3_supplicant_override
++  wpa3_apn_helper
+ }
+ 
+ function launch {
+diff --git a/launch_env.sh b/launch_env.sh
+--- a/launch_env.sh
++++ b/launch_env.sh
+@@ -23,4 +23,7 @@
+ export WPA3_BOOT_HASH="__WPA3_BOOT_HASH__"
+ export WPA3_SUPPLICANT_STOCK_SHA256="__WPA3_SUPPLICANT_STOCK_SHA256__"
+ 
++export WPA3_APN_HELPER_SHA256="__WPA3_APN_HELPER_SHA256__"
++export WPA3_APN_HELPER_STOCK_SHA256="__WPA3_APN_HELPER_STOCK_SHA256__"
++
+ export STAGING_ROOT="/data/safe_staging"

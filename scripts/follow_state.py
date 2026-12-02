@@ -13,6 +13,8 @@ MODES = ("off", "dryrun", "state", "on")
 BRANCHES = ("nightly", "nightly-chestnut", "release-mici-staging", "release-tizi-staging")
 STATE_FILES = ("pins", "status", "system_probe", "supplicants")
 SHA256 = r"[0-9a-f]{64}"
+# system_probe.py v2 also records the stock modem helper and its unit (null: the image has none); v1 records lack them.
+PROBE_MODEM_KEYS = ("stock_modem_sha256", "modem_service_sha256")
 RELEASE = r"agnos-[0-9]+(?:\.[0-9]+)*-wpa3\.([1-9][0-9]*)"
 TAG = r"wpa3\.sae=([1-9][0-9]*)"
 
@@ -206,8 +208,12 @@ def validate(state):
   require(isinstance(state['system_probe'], dict), 'system_probe must be an object')
   for digest, probe in state['system_probe'].items():
     match(SHA256, digest, 'system hash')
-    keys(probe, ('stock_wpa_sha256', 'dpkg_version', 'changelog_head', 'probed_by', 'kernel_modules_present'), 'probe')
+    keys(probe, ('stock_wpa_sha256', 'dpkg_version', 'changelog_head', 'probed_by', 'kernel_modules_present'), 'probe',
+         PROBE_MODEM_KEYS)
     match(SHA256, probe['stock_wpa_sha256'], 'stock wpa hash')
+    for key in PROBE_MODEM_KEYS:
+      if probe.get(key) is not None:
+        match(SHA256, probe[key], f'probe.{key}')
     for key in ('dpkg_version', 'changelog_head', 'probed_by'):
       nonempty(probe[key], f'probe.{key}')
     require(type(probe['kernel_modules_present']) is bool, 'invalid kernel_modules_present')
@@ -417,6 +423,20 @@ def follow_exit(needed, mode, policy, status):
       return 3
     return 0 if policy['on_unknown_stock_wpa'] == 'stock' else 1
   raise ValueError(f'unknown follow kind {needed.kind}')
+
+
+def check_modem_probe(modem, system_hash, state):
+  """A derived pin keeps its base's APN-auth helper block only on a system whose probed stock modem.py and
+  modem.service are the ones that block was reviewed for. Anything else holds (fail closed)."""
+  probe = state['system_probe'].get(system_hash)
+  if probe is None:
+    raise FollowNeeded('probe', system_hash, 'system image has not been probed')
+  require(all(key in probe for key in PROBE_MODEM_KEYS),
+          f'system {system_hash} was probed without the stock modem.py hash (probe v1): the APN-auth helper needs review')
+  changed = [name for name, key, pinned in (('/usr/comma/modem.py', 'stock_modem_sha256', 'stock_sha256'),
+                                            ('modem.service', 'modem_service_sha256', 'service_sha256'))
+             if probe[key] != modem[pinned]]
+  require(not changed, f'stock {" and ".join(changed)} changed since the base pin: the APN-auth helper needs review')
 
 
 def supplicant_entry(digest, entry):

@@ -269,14 +269,17 @@ A derived pin inherits the map. G2 checks it on exact and derived pins that carr
 the map from the build's upstream manifest. This review metadata is excluded from `WPA3-Inputs`.
 In follow mode `off`, an unprobed system still only warns at G8.
 A stock boot kernel change holds publication until a new WPA3 kernel is built and pinned.
-The `20.7` entry (openpilot #39488, a draft) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
-stock boot `7f0efff9…` and stock system `c41b3d24…` (agnos-builder `c467c5e2`), with its supplicant probe and tag 8 in allocated_tags.
-The 20.7 pin records the new XBL (`9fff4cdb…`) and ABL (`c8270604…`). Its `xbl_config`, `aop` and `devcfg` hashes match 20.6.
+The `20.7` entry (openpilot #39488, a draft, respun at head `010afbf7f`) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
+boot `54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309` (built on comma's kernel `17cbf506c`),
+stock boot `fcf2f84d…` and stock system `66727bc3…` (`/BUILD` agnos-builder `c424d62ec`, with #770 and #775),
+with its v2 system probe and tag 8 in allocated_tags.
+The 20.7 pin records the new XBL (`f289f018…`) and ABL (`c8270604…`). Its `xbl_config`, `aop` and `devcfg` hashes match 20.6.
 Its `agnos_py_blob` is `124f74ef…`, the blob the 20.6 pin lists as reviewed.
 A 20.7 tree holds at G4 until the `agnos-20.7-wpa3.8` release has the boot asset.
 It is NOT device-tested, so `device_tested` has no `agnos-20.7-wpa3.8` entry.
-Its `modem` object records that 20.7 ships no override (below), so a 20.7 tree has no APN-auth UI.
-A later AGNOS that passes the derivation checks inherits that decision.
+Its `modem` object ships the APN-auth helper ([below](#agnos-207-apn-auth-helper)).
+The first 20.7 build (stock boot `7f0efff9…`, system `c41b3d24…`) was replaced by the respin and is kept only as
+the test fixture `scripts/fixtures/pin-20.7-first-build.json`, which freezes its `{"override": "none"}` identity.
 
 Its optional `modem` object sits alongside `wpa_supplicant`:
 
@@ -319,7 +322,7 @@ A pin can instead record that its AGNOS ships no override:
 }
 ```
 
-Pin 20.7 uses it. comma's 20.7 `modem.py` (`3d4197b2…`, agnos-builder #769) has no pppd: the modem brings
+The first 20.7 build used it. Its `modem.py` (`3d4197b2…`, agnos-builder #769) has no pppd: the modem brings
 data up by itself on its USB Ethernet (`usbnet` and `qcautoconnect`, `wwan0`) and `modem.py` only configures
 it, with no APN authentication. Until the fork's APN authentication is redesigned for that, `--apn auto` with
 such a pin applies `launcher-modem-agnos20.patch` with `WPA3_MODEM_SHA256`, `WPA3_MODEM_STOCK_SHA256` and
@@ -328,8 +331,7 @@ such a pin applies `launcher-modem-agnos20.patch` with `WPA3_MODEM_SHA256`, `WPA
 `SKIP: APN-auth UI left out`, G9 checks that neither the APN UI nor `wpa3/modem.py` is in the tree and that the
 launcher addition is complete with the three values empty, and the commit says
 `WPA3-APN-Patch: off (AGNOS <version> pins no modem override)`. The two hashes are the reviewed stock files
-(`follow/reference/agnos20.7/modem.py` and `follow/reference/agnos20/modem.service`); nothing compares them
-with the device. The object must have exactly these three keys. A pin without any `modem` object still holds
+of the first 20.7 build (`3d4197b2…` is no longer in `follow/reference/`); nothing compares them with the device. The object must have exactly these three keys. A pin without any `modem` object still holds
 at G9. The no-override selection keeps the composer digest from `0c6660e4f` (`MODEM_NONE_COMPOSE_SHA256`).
 
 All three digests must be 64 lowercase hex characters and the path must resolve
@@ -370,3 +372,75 @@ to AT commands and a private 0600 temporary PPP options file; they are absent
 from argv, logs, status JSON and `/run`. Stock SIGTERM handling and startup
 `sudo killall -9 pppd` are retained. Local stub tests do not establish device
 behaviour.
+
+## AGNOS 20.7 APN-auth helper
+
+AGNOS 20.7's stock `/usr/comma/modem.py` (`88c026da…`, agnos-builder master blob `c00d5ef6`) brings data up over
+the modem's USB Ethernet and also powers the modem with its GPIOs; `modem.service` (`4d39beb6…`) runs it as
+`comma`. The fork does not replace it. A helper pin ships a small standard-library program beside it:
+
+```json
+"modem": {
+  "helper": "apn-auth",
+  "path": "userspace/modem/apn-auth-helper/apn_auth.py",
+  "sha256": "<SHA-256 of the helper>",
+  "stock_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
+  "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
+}
+```
+
+The object must have exactly these five keys and `helper` must be `apn-auth`. With `--apn auto`, compose:
+
+- applies `launcher-apn-helper-agnos20.patch` instead of `launcher-modem-agnos20.patch` and fills
+  `WPA3_APN_HELPER_SHA256` and `WPA3_APN_HELPER_STOCK_SHA256` in `launch_env.sh`;
+- copies the helper to `wpa3/apn_auth.py` (mode 100644);
+- selects the APN UI only among `apn-auth-nightly-agnos20-helper.patch`, `apn-auth-release-agnos20-helper.patch`
+  and `apn-auth-release-agnos20-helper-expmode.patch`. Each is its `-nb` form with only the two new files
+  `apn_auth_store.py` and `lib/modem_status.py` changed (`scripts/test_modem_agnos20.py` checks every other hunk
+  byte for byte), so no translation changes. Both registries are reverse-checked for "already upstream";
+- writes the trailer `WPA3-APN-Patch: <helper form> applied`.
+
+Before that, `helper_source` checks the helper's SHA-256 against the pin, its imports against a fixed list (csv,
+errno, fcntl, hashlib, json, os, select, sys, termios, time), every string constant and f-string on its syntax tree
+against an AT allowlist (`AT`, `AT+CGAUTH?`, `AT+CGAUTH=1,…`, `AT+CGAUTH=1,0,"",""`, `AT+QICSGP=1`,
+`AT+QICSGP=1,1,"…`, `AT+QNETDEVSTATUS?`, `AT+CFUN=1,1`) and forbidden words (`modem_at1`, `sudo`, `CFUN=0`,
+`COPS`, `QNETDEVCTL`, `QCFG`, `CGDCONT`), and the four paths it must use. `stock_contract` finds the reviewed
+copy in `follow/reference/*/modem.py` whose SHA-256 is `stock_sha256` and requires its AT port, state file, lock,
+`DIAL_CID = 1`, `LOCK_NB` and `self._silent_since = None`, and no `CGAUTH` or `QICSGP`. G9 and compose's post-check
+require the helper, the helper UI form, the helper launcher with both values and the contract together, and no
+`wpa3/modem.py` or modem launcher. `--apn off` ships none of it. Trees of other pins must not contain
+`wpa3/apn_auth.py`.
+
+Derived pins: a helper block is reviewed for one stock `modem.py` and `modem.service`. `system_probe.py` v2 records
+`stock_modem_sha256` and `modem_service_sha256` (null when the image has no such file). `pins.py` derives a pin
+from a helper base only if the new system's probe has both values and they equal the base's `stock_sha256` and
+`service_sha256`. An unprobed system is a `probe` follow (it holds in modes `off` and `dryrun`), and a v1 probe
+without the values or any difference holds until the helper is reviewed for the new stock files. The probe
+values are not in `WPA3-Inputs`, so no published identity changes.
+
+Identity: no published tree uses a helper pin, so `inputs_hash` hashes `compose.py` live for this selection and adds
+`launcher-apn-helper-agnos20.patch`'s SHA-256; the helper's bytes enter through `pin.modem.sha256`. The first
+later commit that edits `compose.py` must first add `HELPER_COMPOSE_SHA256` = `git show <helper commit>:scripts/compose.py
+| shasum -a 256` and use it for this selection. Every existing selection keeps its frozen digest.
+
+At launch, `wpa3_apn_helper` (after `wpa3_supplicant_override`) writes one state to `/run/wpa3_apn_helper_state`:
+`active <sha9> stock-reviewed|stock-unreviewed`, or `inactive` with `unpinned`, `disabled`
+(`/data/wpa3_apn_helper_disabled` exists), `missing-file`, `unit-path`, `hash-error`, `helper-hash`,
+`stock-manages-auth`, `stock-changed`, `directory`, `unit-write` or `start`. It checks the device's own
+`/usr/comma/modem.py` against the same contract, creates `/data/apn_auth` and `/data/wpa3_apn_helper` (0700, comma)
+if missing, and installs two runtime units in `/run/systemd/system`: `wpa3-apn-auth.service` (oneshot, `User=comma`,
+`NoNewPrivileges=yes`, `ConditionPathExists` on the store, `TimeoutStartSec=600`) and `wpa3-apn-auth.path`
+(`PathChanged` on the store). Identical units are not rewritten or restarted. It never touches `modem.service`: on
+#775 images, starting or stopping it powers the modem. Only paths reach sudo's command lines.
+
+The helper takes stock's `/dev/shm/modem.lock` (never creating it) for every AT exchange, writes CID 1's profile
+only when it differs, clears it with `AT+CGAUTH=1,0,"",""` for `auth: none`, and refuses empty CHAP/PAP credentials
+(`incomplete`). After its own effective write with the call down, it waits 30 s for data, then restarts the modem
+once with `AT+CFUN=1,1`, holding the lock until the port is gone: one restart per settings generation, two per
+boot, 10 minutes apart, never while the call is up or unknown and never while the doorbell is open. The comma SIM
+and unknown modems get no AT command. On the comma 3X (EG25-G, UNVERIFIED) it uses `AT+QICSGP=1,1,"<GsmApn>",…`
+only when `AT+QICSGP=1` reads back context type 1 and exactly the APN stock wrote for CID 1, so stock's CID-1
+check never sees a change. Its status is `/dev/shm/wpa3_apn_auth` (enums, booleans and numbers); credentials
+never reach argv, logs, `/run`, `/dev/shm` or `/data` outside the store. `scripts/test_apn_helper.py` (fake
+modem on a pty, fake clock and lock) and `scripts/test_wpa3_apn_helper.sh` (launcher with stubs) are offline only;
+they do not establish device behaviour.

@@ -82,12 +82,23 @@ class TestAgnos20Follow(unittest.TestCase):
       rc = pins.main()
     return rc, stdout.getvalue(), stderr.getvalue(), output
 
-  def test_208_same_boot_cli_derives_from_207_and_warns(self):
+  def probe(self, **changes):
+    """A v2 probe record for the new system, by default with the 20.7 pin's stock modem.py and modem.service."""
+    record = deepcopy(self.state["system_probe"][self.real_207["derived_from"]["system_hash_raw"]])
+    self.assertEqual((record["stock_modem_sha256"], record["modem_service_sha256"]),
+                     (self.real_207["modem"]["stock_sha256"], self.real_207["modem"]["service_sha256"]))
+    record.update(changes)
+    for key in [key for key, value in changes.items() if value is ...]:
+      del record[key]
+    self.state["system_probe"][self.system_hash] = record
+
+  def test_208_same_boot_cli_derives_from_207_with_a_matching_probe(self):
+    self.probe()
     original = deepcopy(self.state)
     rc, stdout, stderr, output = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     self.assertEqual(stdout, "PIN: OK: derived 20.8 from 20.7\n")
-    self.assertEqual(stderr, "G8: WARN: system image has not been probed\n")
+    self.assertEqual(stderr, "G8: WARN: advisory only; probed supplicant matches\n")
     resolved = json.loads(output.read_text())
     self.assertEqual({key: resolved[key] for key in ("mode", "version", "base")},
                      {"mode": "derived", "version": "20.8", "base": "20.7"})
@@ -96,8 +107,9 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertEqual(pin["tag"], "wpa3.sae=8")
     for key in ("boot", "modem", "wpa_supplicant"):
       self.assertEqual(pin[key], self.real_207[key])
-    # The 20.7 pin records no override, and a derived pin keeps that decision.
-    self.assertEqual(pin["modem"]["override"], "none")
+    # The 20.7 pin ships the APN-auth helper, and a derived pin keeps its block (same stock modem.py, by probe).
+    self.assertEqual(pin["modem"]["helper"], "apn-auth")
+    self.assertFalse(compose.apn_ui_left_out(resolved, "auto"))
     # 20.7 lists no reviewed agnos.py blob, so the derived pin has none either.
     self.assertEqual(pin["derived_from"], {
       "boot_url": upstream_url("20.8"),
@@ -108,30 +120,65 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertEqual(self.calls, [pin["derived_from"]["boot_url"], self.state["manual"]["20.7"]["derived_from"]["boot_url"]])
     self.assertEqual(self.state, original)
 
-  def test_208_derived_from_207_leaves_out_apn_ui_for_both_apn_families(self):
+  def test_208_derived_from_207_holds_unless_the_probe_shows_the_reviewed_stock_modem(self):
+    other = "e" * 64
+    cases = (
+      (None, "PIN: FAIL: system image has not been probed\n"),
+      ({"stock_modem_sha256": ..., "modem_service_sha256": ...},
+       f"PIN: FAIL: system {self.system_hash} was probed without the stock modem.py hash (probe v1): the APN-auth helper needs review\n"),
+      ({"stock_modem_sha256": other},
+       "PIN: FAIL: stock /usr/comma/modem.py changed since the base pin: the APN-auth helper needs review\n"),
+      ({"modem_service_sha256": other},
+       "PIN: FAIL: stock modem.service changed since the base pin: the APN-auth helper needs review\n"),
+      ({"stock_modem_sha256": None, "modem_service_sha256": other},
+       "PIN: FAIL: stock /usr/comma/modem.py and modem.service changed since the base pin: the APN-auth helper needs review\n"),
+    )
+    for changes, expected in cases:
+      for mode in fs.MODES if changes is not None else ("off", "dryrun"):
+        with self.subTest(changes=changes, mode=mode):
+          self.state["system_probe"].pop(self.system_hash, None)
+          if changes is not None:
+            self.probe(**changes)
+          self.calls.clear()
+          rc, stdout, stderr, output = self.resolve_cli(mode)
+          self.assertEqual(rc, 1, stdout + stderr)
+          self.assertEqual((stdout, stderr), ("", expected))
+          self.assertFalse(output.exists())
+
+  def test_208_derived_from_207_ships_the_helper_for_both_apn_families(self):
+    self.probe()
+    # 20.7 trees use raylib_nb, the UI the helper's APN forms are made for.
+    self.modern_upstream, _ = self.modern_fixture(raylib_nb=True)
+    self.future_upstream = self.follow_upstream("20.8", self.base)
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     resolved = json.loads(pin_file.read_text())
-    self.assertTrue(compose.apn_ui_left_out(resolved, "auto"))
+    helper = self.real_207["modem"]
     for family in ("nightly", "release"):
       with self.subTest(family=family):
         flags = ("--follow-mode", "off", "--tether", "apply", "--apn", "auto", "--apn-family", family)
         result = self.cli("gates.py", self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
-        for gate in ("G1", "G2", "G3", "G7", "G9"):
+        for gate in ("G1", "G2", "G3", "G5", "G7", "G9"):
           self.assertIn(f"{gate}: OK:", result.stdout)
-        self.assertIn("G5: SKIP: APN-auth UI left out: AGNOS 20.8 pins no modem override\n", result.stdout)
+        patch_name = f"apn-auth-{family}-agnos20-helper.patch"
+        self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
+        self.assertIn(f"G9: OK: AGNOS 20.8 APN UI with pinned APN-auth helper {helper['sha256'][:9]}; stock modem.py contract "
+                      "holds on reviewed 88c026da9; derived pin: pins.py derives it only when the probed stock modem.py and "
+                      "modem.service are the base pin's\n",
+                      result.stdout)
         commit, _ = self.cli("compose.py", self.future_upstream, "--tether", "apply", "--apn", "auto", "--apn-family", family,
                              pin_file=pin_file).stdout.splitlines()
-        for path in ("openpilot/common/hardware/comma/apn_auth_store.py", compose.MODEM_PATH):
-          self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", path))
+        self.assertTrue(compose.git(self.repo, "ls-tree", commit, "--", "openpilot/common/hardware/comma/apn_auth_store.py"))
+        self.assertEqual(compose.blob(self.repo, commit, compose.APN_HELPER_PATH), modem_fixture.HELPER.read_bytes())
+        self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", compose.MODEM_PATH))
         launch = compose.blob(self.repo, commit, "launch_env.sh")
         self.assertEqual(compose.launch_values(launch),
                          ("20.8", "wpa3.sae=8", self.real_207["boot"]["hash_raw"], self.real_207["wpa_supplicant"]["stock_sha256"]))
-        self.assertEqual(compose.modem_values(launch, empty=True), ("", "", ""))
+        self.assertEqual(compose.helper_values(launch), (helper["sha256"], helper["stock_sha256"]))
         compose.check_modem_bundle(self.repo, commit, resolved, required=True)
         message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
         self.assertIn("WPA3-AGNOS: agnos-20.7-wpa3.8\nWPA3-Pin: derived 20.8 from 20.7\n", message)
-        self.assertIn("WPA3-APN-Patch: off (AGNOS 20.8 pins no modem override)\n", message)
+        self.assertIn(f"WPA3-APN-Patch: {patch_name} applied\n", message)
 
   def test_208_derived_from_206_keeps_the_206_bundle_for_both_apn_families(self):
     # When the newest pin's stock boot differs, the next equivalent base is 20.6 and its modem bundle carries over.
@@ -216,6 +263,7 @@ class TestAgnos20Follow(unittest.TestCase):
         self.assertFalse(output.exists())
 
   def test_20x_derived_base_selection_is_numeric_and_requires_equivalent_boot(self):
+    self.probe()  # the 20.7 base ships the APN-auth helper: its stock modem.py must match by probe
     self.assertEqual(sorted(("20.2", "20.10", "20.1"), key=pins.version_key), ["20.1", "20.2", "20.10"])
     for version in ("20.10", "20.11"):
       self.state["manual"][version] = deepcopy(self.state["manual"]["20.2"])

@@ -341,10 +341,14 @@ class TestCompose(unittest.TestCase):
     self.assertIn("G2: FAIL: upstream manifest has duplicate partition 'xbl'", result.stderr)
 
   def test_207_partition_review_preserves_prechange_inputs(self):
-    pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
+    # The first 20.7 build's pin ({"override": "none"}) as a fixture with a synthetic boot block: the live 20.7 pin now
+    # ships the APN-auth helper, and that build's boot image is not used anywhere.
+    pin = json.loads((ROOT / "scripts/fixtures/pin-20.7-first-build.json").read_text())
+    self.assertEqual(pin["modem"]["override"], "none")
+    self.assertEqual(pin["boot"]["hash_raw"], "e" * 64)
     resolved = {"mode": "pinned", "version": "20.7", "pin": pin}
-    # Captured at 0c6660e4f, when --apn auto with no modem override hashed compose.py itself.
-    expected = "25dc9620c1c75affa2921ec3be68ea9e89e4ebf3c739df3644169d5ad6e67f55"
+    # Computed with the unchanged composer of d40c336b8 (no-modem-override digest frozen from 0c6660e4f).
+    expected = "d425a13a70c0ae9414b8e9a29687fc533673d424ea8584b7bcfeeb3522af3951"
     for reviewed in (True, False):
       with self.subTest(reviewed=reviewed):
         if not reviewed:

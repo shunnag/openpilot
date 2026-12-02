@@ -88,6 +88,57 @@ class SparseTests(unittest.TestCase):
       self.assertEqual(probe.expand(stream, io.BytesIO())[0], hashlib.sha256(data).hexdigest())
 
 
+FAKE_DEBUGFS = '''#!/usr/bin/env python3
+import os, shutil, sys
+root, (verb, _, rest) = os.environ["FAKE_EXT4"], sys.argv[2].partition(" ")
+if verb == "stat" and os.path.isfile(root + rest):
+  print(f"Inode: 12   Type: regular    Mode:  0644\\nUser:     0   Group:     0   Size: {os.path.getsize(root + rest)}")
+elif verb == "dump":
+  source, target = rest.split(" ", 1)
+  shutil.copyfile(root + source, target.strip('"'))
+else:
+  print(f"{rest}: File not found by ext2_lookup", file=sys.stderr)
+'''
+
+
+class ProbeInspectTests(unittest.TestCase):
+  def test_v2_records_the_stock_modem_helper_and_unit(self):
+    import gzip
+    import follow_state
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp) / 'ext4'
+      files = {'usr/sbin/wpa_supplicant': b'\x7fELF stock', 'usr/comma/modem.py': b'# stock modem\n',
+               'usr/lib/systemd/system/modem.service': b'[Service]\nUser=comma\n',
+               'usr/default/var/lib/dpkg/status': b'Package: wpasupplicant\nVersion: 2:2.10-21ubuntu0.4\n\n',
+               'usr/share/doc/wpasupplicant/changelog.Debian.gz':
+                 gzip.compress(b'wpa (2:2.10-21ubuntu0.4) noble; urgency=medium\n')}
+      for name, data in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(data)
+      debugfs = Path(tmp) / 'debugfs'
+      debugfs.write_text(FAKE_DEBUGFS)
+      debugfs.chmod(0o755)
+      with patch.dict(os.environ, {'FAKE_EXT4': str(root)}):
+        work = Path(tmp) / 'work'
+        work.mkdir()
+        result = probe.inspect(Path(tmp) / 'system.raw', work, str(debugfs))
+        self.assertEqual(result['probed_by'], 'system_probe.py v2')
+        self.assertEqual(result['stock_modem_sha256'], hashlib.sha256(files['usr/comma/modem.py']).hexdigest())
+        self.assertEqual(result['modem_service_sha256'], hashlib.sha256(files['usr/lib/systemd/system/modem.service']).hexdigest())
+        state = follow_state.load()
+        state['system_probe']['1' * 64] = result
+        follow_state.validate(state)
+        # An image without the stock modem helper records null, which is a valid record too.
+        (root / 'usr/comma/modem.py').unlink()
+        work = Path(tmp) / 'work2'
+        work.mkdir()
+        result = probe.inspect(Path(tmp) / 'system.raw', work, str(debugfs))
+        self.assertIsNone(result['stock_modem_sha256'])
+        self.assertIsNotNone(result['modem_service_sha256'])
+        state['system_probe']['1' * 64] = result
+        follow_state.validate(state)
+
+
 class ClassificationTests(unittest.TestCase):
   def setUp(self):
     self.policy = json.loads((ROOT / 'follow/policy.json').read_text())['wpa']

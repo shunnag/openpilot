@@ -75,6 +75,40 @@ class TestFollowState(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, 'reference binary'):
       fs.validate(self.state)
 
+  def test_probe_records_may_carry_the_stock_modem_hashes(self):
+    digest, record = next(iter(self.state['system_probe'].items()))
+    base = {key: value for key, value in record.items() if key not in fs.PROBE_MODEM_KEYS}
+    for values in ({}, {'stock_modem_sha256': 'a' * 64, 'modem_service_sha256': 'b' * 64},
+                   {'stock_modem_sha256': None, 'modem_service_sha256': None}):
+      with self.subTest(values=values):
+        state = deepcopy(self.state)
+        state['system_probe'][digest] = {**base, **values}
+        fs.validate(state)
+    for values, reason in (({'stock_modem_sha256': 'A' * 64}, 'invalid probe.stock_modem_sha256'),
+                           ({'modem_service_sha256': 3}, 'invalid probe.modem_service_sha256'),
+                           ({'stock_modem': 'a' * 64}, 'invalid probe keys')):
+      with self.subTest(values=values):
+        state = deepcopy(self.state)
+        state['system_probe'][digest] = {**base, **values}
+        with self.assertRaisesRegex(ValueError, reason):
+          fs.validate(state)
+
+  def test_modem_probe_check_for_derived_helper_pins(self):
+    pin = self.state['manual']['20.7']
+    modem, system = pin['modem'], pin['derived_from']['system_hash_raw']
+    self.assertEqual(modem['helper'], 'apn-auth')
+    fs.check_modem_probe(modem, system, self.state)
+    with self.assertRaises(fs.FollowNeeded) as raised:
+      fs.check_modem_probe(modem, '1' * 64, self.state)
+    self.assertEqual((raised.exception.kind, raised.exception.key, raised.exception.detail),
+                     ('probe', '1' * 64, 'system image has not been probed'))
+    v1 = next(digest for digest, probe in self.state['system_probe'].items() if 'stock_modem_sha256' not in probe)
+    with self.assertRaisesRegex(ValueError, r'probed without the stock modem.py hash \(probe v1\)'):
+      fs.check_modem_probe(modem, v1, self.state)
+    for key, name in (('stock_sha256', '/usr/comma/modem.py'), ('service_sha256', 'modem.service')):
+      with self.subTest(key=key), self.assertRaisesRegex(ValueError, f'stock {name} changed since the base pin'):
+        fs.check_modem_probe({**modem, key: 'f' * 64}, system, self.state)
+
   def test_modes_and_all_allowed_branches_adopt_immediately(self):
     for mode in fs.MODES:
       for branch in (*fs.BRANCHES, 'unlisted', None):

@@ -20,6 +20,15 @@
     "probed_by": "system_probe.py v1",
     "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
   },
+  "66727bc3ae109191ccc1b037c05e106bac1692acfe27847f0365825d1b9a5ee0": {
+    "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
+    "dpkg_version": "2:2.10-21ubuntu0.4",
+    "kernel_modules_present": false,
+    "modem_service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af",
+    "probed_by": "system_probe.py v2",
+    "stock_modem_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
+    "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+  },
   "7300706856a09243c7667add29e88904b09b6d989a4159b766e16ef2ee3c81dd": {
     "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
     "dpkg_version": "2:2.10-21ubuntu0.4",
@@ -35,13 +44,6 @@
     "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
   },
   "8faed425880ec5a7ca9f57ba6a783544ce19e0c7836f0e8c13abc5d2210b6258": {
-    "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
-    "dpkg_version": "2:2.10-21ubuntu0.4",
-    "kernel_modules_present": false,
-    "probed_by": "system_probe.py v1",
-    "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
-  },
-  "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e": {
     "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
     "dpkg_version": "2:2.10-21ubuntu0.4",
     "kernel_modules_present": false,

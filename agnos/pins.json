@@ -199,12 +199,12 @@
     "release_tag": "agnos-20.7-wpa3.8",
     "tag": "wpa3.sae=8",
     "derived_from": {
-      "boot_hash_raw": "7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02",
-      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-7f0efff96739a1fe9b6e2cc2f5e9ffea5d370c22bbcb88e62d9e353407545f02.img.xz",
-      "system_hash_raw": "c41b3d243c31df26a73ad7f4afbb050be0328b17c1455c12172743e1a6b9da8e",
+      "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
+      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
+      "system_hash_raw": "66727bc3ae109191ccc1b037c05e106bac1692acfe27847f0365825d1b9a5ee0",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
       "other_partitions": {
-        "xbl": "9fff4cdbec9582060abac6a2dc5956397c2e3e37f04a18784475a4a082613c6b",
+        "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
         "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
         "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
         "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
@@ -213,14 +213,14 @@
     },
     "boot": {
       "name": "boot",
-      "url": "https://github.com/shunnag/openpilot/releases/download/agnos-20.7-wpa3.8/boot-719928e9a9e8f0ccfb646f4aa8f83086f5749203a48ff3bd3508a87c21f6447a.img.xz",
-      "hash": "719928e9a9e8f0ccfb646f4aa8f83086f5749203a48ff3bd3508a87c21f6447a",
-      "hash_raw": "719928e9a9e8f0ccfb646f4aa8f83086f5749203a48ff3bd3508a87c21f6447a",
+      "url": "https://github.com/shunnag/openpilot/releases/download/agnos-20.7-wpa3.8/boot-54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309.img.xz",
+      "hash": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
+      "hash_raw": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
       "size": 44075008,
       "sparse": false,
       "full_check": true,
       "has_ab": true,
-      "ondevice_hash": "d6a676bdc6a893e113a9e90e6b9c45763255702676467187bd1eac341cf074bb"
+      "ondevice_hash": "6569aeef1258a2219db904848f51357cc7c1ddbf830982a1937bf06659d2d9a5"
     },
     "wpa_supplicant": {
       "path": "userspace/wpa_supplicant",
@@ -229,9 +229,11 @@
       "stock_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
     },
     "modem": {
-      "override": "none",
-      "stock_sha256": "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1",
-      "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"
+      "helper": "apn-auth",
+      "path": "userspace/modem/apn-auth-helper/apn_auth.py",
+      "sha256": "ff396e53a5fd260b8d72b7f06bcc163f7549137d032b0c18a2ab7b00d19a315a",
+      "stock_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
+      "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
     }
   }
 }

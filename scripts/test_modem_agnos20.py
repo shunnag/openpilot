@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -900,7 +901,12 @@ class TestApnHelperBundle(unittest.TestCase):
       ):
         with self.subTest(expected=expected):
           lines = status.status_lines(*args)
-          self.assertEqual(dict(lines)["APN auth"], expected)
+          # "; comma 3X: unverified" in an expectation means: shown in its own short first row, never as a suffix
+          # the tizi dialog's column would cut off.
+          three = expected.endswith("; comma 3X: unverified")
+          self.assertEqual(dict(lines)["APN auth"], expected.removesuffix("; comma 3X: unverified"))
+          self.assertEqual(lines[0] == ("Modem", "comma 3X: unverified"), three)
+          self.assertEqual([label for label, value in lines if "unverified" in value], ["Modem"] if three else [])
           text = repr(lines)
           for secret in ("a@b_$.c", "Zq7-dummy-3f9", "8900000000000000001", "001010"):
             self.assertNotIn(secret, text)
@@ -910,6 +916,19 @@ class TestApnHelperBundle(unittest.TestCase):
       self.assertEqual(lines["User / password"], "7 chars, @ yes / set yes")
       self.assertEqual(lines["SIM"], "present yes, comma SIM no")
       self.assertEqual(lines["MCC-MNC"], "00101")
+
+  def test_launcher_contract_greps_every_stock_literal(self):
+    # The device-side check (launcher) and the reviewed-copy check (compose) hold stock to the same contract.
+    patch_text = compose.APN_HELPER_LAUNCHER_PATCH.read_text()
+    loop = patch_text[patch_text.index("+  for literal in "):]
+    loop = loop[:loop.index("; do\n")]
+    literals = re.findall(r"'([^']*)'", loop)
+    self.assertEqual(sorted(literals), sorted(compose.APN_HELPER_STOCK_LITERALS))
+    self.assertIn("+  if ! grep -Fxq 'DIAL_CID = 1' \"$stock\"; then\n", patch_text)
+    self.assertIn("+  if grep -Eq 'CGAUTH|QICSGP' \"$stock\"; then\n", patch_text)
+    # The unit restarts the helper only for its "store changed after the last check" exit status.
+    helper = runpy.run_path(str(HELPER))
+    self.assertIn(f"'RestartForceExitStatus={helper['RERUN_EXIT']}' 'RestartSec=10'", patch_text)
 
   def test_helper_launcher_stacks_on_the_20x_launcher_variants(self):
     upstream, resolved = self.helper_fixture()

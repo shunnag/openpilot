@@ -64,7 +64,8 @@ state_is() { [ "$(cat "$WPA3_APN_HELPER_STATE")" = "$*" ] || fail "state: expect
 stock_text() {
   printf '%s\n' 'AT_PORT = "/dev/modem_at0"' 'DOORBELL_PORT = "/dev/modem_at1"' 'STATE_PATH = "/dev/shm/modem"' \
     'AT_LOCK = "/dev/shm/modem.lock"  # shared with LPA' 'DIAL_CID = 1' 'fcntl.LOCK_EX | fcntl.LOCK_NB' \
-    '      self._silent_since = None  # someone else is talking to it'
+    '      self._silent_since = None  # someone else is talking to it' 'WEBBING_ICCID_PREFIX = "8985235"' \
+    'State = {"INITIALIZING": 0, "CONNECTED": 1}' 'S = {"modem_version": ""}'
 }
 reset_case() {
   rm -rf "$work/run" "$work/data" "$work/output"
@@ -94,7 +95,7 @@ service="$WPA3_APN_HELPER_UNIT_DIR/wpa3-apn-auth.service"
 path_unit="$WPA3_APN_HELPER_UNIT_DIR/wpa3-apn-auth.path"
 expected_service=$(printf '%s\n' '[Unit]' 'Description=WPA3 fork: APN auth helper (CID 1 profile)' \
   "ConditionPathExists=$WPA3_APN_HELPER_STORE_DIR/settings.json" '' '[Service]' 'Type=oneshot' 'User=comma' 'NoNewPrivileges=yes' \
-  "ExecStart=/usr/bin/python3 -I -u $helper" 'TimeoutStartSec=600')
+  "ExecStart=/usr/bin/python3 -I -u $helper" 'TimeoutStartSec=600' 'RestartForceExitStatus=75' 'RestartSec=10')
 [ "$(cat "$service")" = "$expected_service" ] || fail "service unit: $(cat "$service")"
 expected_path=$(printf '%s\n' '[Unit]' 'Description=WPA3 fork: run the APN auth helper when its settings change' '' \
   '[Path]' "PathChanged=$WPA3_APN_HELPER_STORE_DIR/settings.json" 'Unit=wpa3-apn-auth.service')
@@ -162,6 +163,14 @@ for guard in unpinned disabled missing-file unit-path hash-error helper-hash sto
     no_units
     not_called 'install|'
   done
+done
+# Every literal of compose.py's APN_HELPER_STOCK_LITERALS is part of the device-side contract too.
+for literal in 'WEBBING_ICCID_PREFIX = "8985235"' '"INITIALIZING"' '"CONNECTED"' '"modem_version"'; do
+  reset_case
+  stock_text | grep -vF -- "$literal" > "$WPA3_APN_HELPER_STOCK"
+  run_helper
+  state_is inactive stock-changed
+  no_units
 done
 printf 'PASS: every inactive state, no unit and no directory\n'
 

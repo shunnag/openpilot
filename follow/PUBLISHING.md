@@ -403,7 +403,7 @@ The object must have exactly these five keys and `helper` must be `apn-auth`. Wi
 Before that, `helper_source` checks the helper's SHA-256 against the pin, its imports against a fixed list (csv,
 errno, fcntl, hashlib, json, os, select, sys, termios, time), every string constant and f-string on its syntax tree
 against an AT allowlist (`AT`, `AT+CGAUTH?`, `AT+CGAUTH=1,…`, `AT+CGAUTH=1,0,"",""`, `AT+QICSGP=1`,
-`AT+QICSGP=1,1,"…`, `AT+QNETDEVSTATUS?`, `AT+CFUN=1,1`) and forbidden words (`modem_at1`, `sudo`, `CFUN=0`,
+`AT+QICSGP=1,1,"…`, `AT+QNETDEVSTATUS?`, `AT+QCCID`, `AT+CFUN=1,1`) and forbidden words (`modem_at1`, `sudo`, `CFUN=0`,
 `COPS`, `QNETDEVCTL`, `QCFG`, `CGDCONT`), and the four paths it must use. `stock_contract` finds the reviewed
 copy in `follow/reference/*/modem.py` whose SHA-256 is `stock_sha256` and requires its AT port, state file, lock,
 `DIAL_CID = 1`, `LOCK_NB` and `self._silent_since = None`, and no `CGAUTH` or `QICSGP`. G9 and compose's post-check
@@ -427,10 +427,13 @@ At launch, `wpa3_apn_helper` (after `wpa3_supplicant_override`) writes one state
 `active <sha9> stock-reviewed|stock-unreviewed`, or `inactive` with `unpinned`, `disabled`
 (`/data/wpa3_apn_helper_disabled` exists), `missing-file`, `unit-path`, `hash-error`, `helper-hash`,
 `stock-manages-auth`, `stock-changed`, `directory`, `unit-write` or `start`. It checks the device's own
-`/usr/comma/modem.py` against the same contract, creates `/data/apn_auth` and `/data/wpa3_apn_helper` (0700, comma)
+`/usr/comma/modem.py` against the same contract: every literal of `APN_HELPER_STOCK_LITERALS` (`grep -F`; a test
+keeps the two lists equal), the line `DIAL_CID = 1` (`grep -Fx`) and no `CGAUTH` or `QICSGP` (`grep -E`). It then creates `/data/apn_auth` and `/data/wpa3_apn_helper` (0700, comma)
 if missing, and installs two runtime units in `/run/systemd/system`: `wpa3-apn-auth.service` (oneshot, `User=comma`,
-`NoNewPrivileges=yes`, `ConditionPathExists` on the store, `TimeoutStartSec=600`) and `wpa3-apn-auth.path`
-(`PathChanged` on the store). Identical units are not rewritten or restarted. It never touches `modem.service`: on
+`NoNewPrivileges=yes`, `ConditionPathExists` on the store, `TimeoutStartSec=600`, `RestartForceExitStatus=75`,
+`RestartSec=10`) and `wpa3-apn-auth.path` (`PathChanged` on the store). The service starts whenever the store exists,
+that is from the first save of any APN-auth row on; the kill switch file takes effect at the next reboot, because
+installed units stay until then. Identical units are not rewritten or restarted. It never touches `modem.service`: on
 #775 images, starting or stopping it powers the modem. Only paths reach sudo's command lines.
 
 The helper takes stock's `/dev/shm/modem.lock` (never creating it) for every AT exchange, writes CID 1's profile
@@ -438,7 +441,14 @@ only when it differs, clears it with `AT+CGAUTH=1,0,"",""` for `auth: none`, and
 (`incomplete`). After its own effective write with the call down, it waits 30 s for data, then restarts the modem
 once with `AT+CFUN=1,1`, holding the lock until the port is gone: one restart per settings generation, two per
 boot, 10 minutes apart, never while the call is up or unknown and never while the doorbell is open. The comma SIM
-and unknown modems get no AT command. On the comma 3X (EG25-G, UNVERIFIED) it uses `AT+QICSGP=1,1,"<GsmApn>",…`
+and unknown modems get no AT command: the gate runs on the state the run starts from and again on the fresh state
+after every port change; every lock hold compares the state file's ICCID with the one the run checked; and right
+before a write or a reset, under the lock, the helper reads `AT+QCCID` itself (stock's state can lag an eSIM switch).
+Another SIM starts the run over, at most twice (`error sim-changed`). The first run of a boot creates the run record
+whatever its outcome and records the store generation it finds; for firmware that hides the password, only that
+generation is trusted without a write. A store change after the run's last check of it ends the run with exit
+status 75, and the unit restarts it after 10 s: the `.path` unit does not fire for changes made while the service
+runs. With authentication off the helper clears the profile once if needed and then only reads it at each boot. On the comma 3X (EG25-G, UNVERIFIED) it uses `AT+QICSGP=1,1,"<GsmApn>",…`
 only when `AT+QICSGP=1` reads back context type 1 and exactly the APN stock wrote for CID 1, so stock's CID-1
 check never sees a change. Its status is `/dev/shm/wpa3_apn_auth` (enums, booleans and numbers); credentials
 never reach argv, logs, `/run`, `/dev/shm` or `/data` outside the store. `scripts/test_apn_helper.py` (fake

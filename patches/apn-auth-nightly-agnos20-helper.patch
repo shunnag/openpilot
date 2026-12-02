@@ -113,10 +113,10 @@ index 0000000..d8d06a8
 +  return _inactive[1]
 diff --git a/openpilot/selfdrive/ui/lib/modem_status.py b/openpilot/selfdrive/ui/lib/modem_status.py
 new file mode 100644
-index 0000000..f783376
+index 0000000..5865268
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/lib/modem_status.py
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,143 @@
 +"""Photo-safe modem status formatting and an on-demand, one Hz reader."""
 +import time
 +from datetime import datetime
@@ -153,7 +153,7 @@ index 0000000..f783376
 +  return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 +
 +
-+def _auth_text(state: dict, store: tuple[str, str, str], helper: dict, launcher: str, info: dict) -> str:
++def auth_text(state: dict, store: tuple[str, str, str], helper: dict, launcher: str, info: dict) -> str:
 +  mode = store[0]
 +  if not mode:
 +    return "off"
@@ -189,21 +189,22 @@ index 0000000..f783376
 +  return text
 +
 +
-+def auth_text(state: dict, store: tuple[str, str, str], helper: dict, launcher: str, info: dict) -> str:
-+  text = _auth_text(state, store, helper, launcher, info)
-+  # The comma 3X's EG25-G path has never run on a device: say so wherever the helper may act on it.
-+  eg25 = str(state.get("modem_version", "")).startswith("EG25") or helper.get("modem") == "eg25"
-+  return text + "; comma 3X: unverified" if eg25 and text != "off" else text
++def unverified(state: dict, helper: dict, auth: str) -> bool:
++  """The comma 3X's EG25-G path has never run on a device: say so wherever the helper may act on it."""
++  return auth != "off" and (str(state.get("modem_version", "")).startswith("EG25") or helper.get("modem") == "eg25")
 +
 +
 +def status_lines(state: dict, store: tuple[str, str, str], helper: dict, launcher: str, info: dict) -> list[tuple[str, str]]:
 +  mode, user, password = store
 +  readback = helper.get("readback") if isinstance(helper.get("readback"), dict) else {}
 +  build = f"{info.get('branch', '-') or '-'} {str(info.get('commit', '-'))[:9]}  up {_uptime(info.get('uptime_s'))}"
-+  lines = [
++  auth = auth_text(state, store, helper, launcher, info)
++  # Its own short first row: a suffix on the APN auth value would be cut off by the tizi dialog's column.
++  lines = [("Modem", "comma 3X: unverified")] if unverified(state, helper, auth) else []
++  lines += [
 +    ("State", state.get("state", "modem not running / no state yet")),
 +    ("Data", _yes(state.get("connected")) if state else "unknown"),
-+    ("APN auth", auth_text(state, store, helper, launcher, info)),
++    ("APN auth", auth),
 +    ("Readback", "-" if not readback else ", ".join(f"{key} {READBACK.get(readback.get(key), 'n/a')}"
 +                                                     for key in ("protocol", "user", "password"))),
 +  ]

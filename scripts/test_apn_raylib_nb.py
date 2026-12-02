@@ -14,7 +14,7 @@ from test_ui_worker import plus_minus
 
 JA_PO = "openpilot/selfdrive/ui/translations/app_ja.po"
 # WPA3-Inputs of the helper pin fixture (test_helper_pin_inputs_are_recorded), recorded at the helper commit.
-HELPER_INPUTS = {"nightly": "52b504c3bb4d9fbfe9986a4851af6450ea0474e7e1e09ecd745ac6fdce19994a", "release": "84482ab043b41209f5b7b0a84700b57279d4c09c4b03b60b9811fde3140c0eec"}
+HELPER_INPUTS = {"nightly": "9c1d57a34643874848a4c513cd8a83733928457cb07c59c7ae257b216edd7f82", "release": "d50a3df1a67ae962cb7c517551966996666c91d6bf6730178b86a678c8a992d1"}
 # comma's 0.11.3 release (52b2b6265, 2026-11-20) appends these four entries, verbatim, after "✓ SUBSCRIBED".
 EXPMODE_JA_TAIL = (
   '#: openpilot/selfdrive/ui/layouts/settings/toggles.py\n'

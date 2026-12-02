@@ -78,6 +78,7 @@ class FakeModem:
     self.late = {}           # command -> (seconds, bytes) sent after a pause, real time
     self.hooks = {}          # command prefix -> callable(command)
     self.ignore_write = self.clear_on_reset = False
+    self.iccid_now = None    # the SIM the modem has now (AT+QCCID); the state file can lag it
     self.master, self.slave = pty.openpty()
     tty.setraw(self.slave)
     self.slave_path = os.ttyname(self.slave)
@@ -173,6 +174,8 @@ class FakeModem:
         self.context, self.apn = int(fields[1]), fields[2]
         self.user, self.password, self.protocol = fields[3], fields[4], int(fields[5])
       return ok
+    if command == "AT+QCCID":
+      return (f"\r\n+QCCID: {self.iccid_now or ''}F\r\n").encode() + ok
     if command == "AT+QNETDEVSTATUS?":
       return (b"\r\n+QNETDEVSTATUS: 1,4,4,1\r\n" if self.call else b"\r\n+QNETDEVSTATUS: 0\r\n") + ok
     if command == "AT+CFUN=1,1":
@@ -220,6 +223,7 @@ class Env:
 
   def start_modem(self, *args, iccid=ICCID, connected=None, **kwargs):
     self.modem = FakeModem(self, *args, **kwargs)
+    self.modem.iccid_now = iccid
     self.set_state(iccid=iccid, connected=self.modem.call if connected is None else connected)
     return self.modem
 
@@ -327,7 +331,9 @@ class TestNoTraffic(HelperTest):
             self.assertEqual(json.loads(Path(env.status).read_text())["status"], "unmanaged")
             self.assertEqual(env.modem.commands, [])
             self.assertEqual(env.clock.pauses, [])
-            self.assertFalse(os.path.exists(env.run))
+            # Only the boot record: the store as it was at boot, for the hidden-password rule.
+            run = json.loads(Path(env.run).read_text())
+            self.assertEqual((run["boot_gen"], run["gens"], run["resets"]), (env.helper().store_gen(), {}, 0))
           finally:
             env.close()
 
@@ -415,7 +421,7 @@ class TestTransaction(HelperTest):
     env.store_write("chap", USER, PASSWORD)
     env.run_helper()
     self.assertStatus("pending", "call-up")
-    self.assertEqual(env.modem.commands, ["AT", "AT+CGAUTH?", f'AT+CGAUTH=1,2,"{USER}","{PASSWORD}"', "AT+CGAUTH?",
+    self.assertEqual(env.modem.commands, ["AT", "AT+CGAUTH?", "AT+QCCID", f'AT+CGAUTH=1,2,"{USER}","{PASSWORD}"', "AT+CGAUTH?",
                                           "AT+QNETDEVSTATUS?"])
     self.assertEqual(self.resets(), [])
     self.assertEqual(json.loads(Path(env.first).read_text())["found"], "differs")
@@ -638,7 +644,7 @@ class TestAuthOff(HelperTest):
     env.store_write("none")
     env.run_helper()
     self.assertStatus("applied", "written")
-    self.assertEqual(modem.commands, ["AT", "AT+CGAUTH?", 'AT+CGAUTH=1,0,"",""', "AT+CGAUTH?"])
+    self.assertEqual(modem.commands, ["AT", "AT+CGAUTH?", "AT+QCCID", 'AT+CGAUTH=1,0,"",""', "AT+CGAUTH?"])
 
   def test_off_with_a_clear_modem_only_reads(self):
     env = self.env
@@ -870,7 +876,7 @@ class TestEg25Unverified(HelperTest):
     env.run_helper()
     result = self.assertStatus("pending", "call-up")
     self.assertEqual(result["modem"], "eg25")
-    self.assertEqual(modem.commands, ["AT", "AT+QICSGP=1", f'AT+QICSGP=1,1,"{APN}","{USER}","{PASSWORD}",2', "AT+QICSGP=1",
+    self.assertEqual(modem.commands, ["AT", "AT+QICSGP=1", "AT+QCCID", f'AT+QICSGP=1,1,"{APN}","{USER}","{PASSWORD}",2', "AT+QICSGP=1",
                                       "AT+QNETDEVSTATUS?"])
     self.assertEqual((modem.context, modem.apn), (1, APN))
     self.assertLockedOnly()
@@ -918,6 +924,133 @@ class TestEg25Unverified(HelperTest):
     self.assertStatus("applied", "reset")
     self.assertEqual(self.resets(), ["AT+CFUN=1,1"])
     self.assertNoSecret()
+
+
+class TestSim(HelperTest):
+  """The comma SIM gets no write and no reset, however late it appears."""
+
+  def test_comma_sim_inserted_while_the_lock_is_held(self):
+    env = self.env
+    modem = env.start_modem(profile=(0, "", ""))
+    env.store_write("chap", USER, PASSWORD)
+    # LPA holds the lock from the end of the debounce for 40 s; the SIM becomes the comma SIM at 39 s, and stock,
+    # locked out, cannot publish it.
+    env.clock.at(19.5, lambda: env.hold_lock(40))
+    env.clock.at(19.5 + 39, lambda: setattr(modem, "iccid_now", COMMA_ICCID))
+    env.run_helper()
+    self.assertStatus("comma-sim")
+    self.assertEqual(self.writes(), [])
+    self.assertEqual(self.resets(), [])
+    self.assertEqual(modem.commands, ["AT", "AT+CGAUTH?", "AT+QCCID"])
+
+  def test_a_re_enumerated_modem_with_the_comma_sim_is_gated_again(self):
+    env = self.env
+    modem = env.start_modem(profile=(0, "", ""))
+    env.store_write("chap", USER, PASSWORD)
+    env.clock.at(19.5, lambda: env.hold_lock(30))
+    env.clock.at(29.5, lambda: env.set_state(state="INITIALIZING", iccid=""))
+    def back():
+      modem.iccid_now = COMMA_ICCID
+      modem.link()
+      env.set_state(state="CONNECTED", iccid=COMMA_ICCID)
+    env.clock.at(34.5, back)
+    env.run_helper()
+    self.assertStatus("comma-sim")
+    self.assertEqual(self.writes(), [])
+    self.assertEqual(modem.commands, [])  # the first transaction never got the lock before the port changed
+
+  def test_another_sim_in_the_state_file_starts_over(self):
+    env = self.env
+    modem = env.start_modem(call=True)
+    env.store_write("chap", USER, PASSWORD)
+    other = "8900000000000000002"
+    def swap(_):
+      modem.hooks.clear()
+      modem.iccid_now = other
+      env.set_state(iccid=other)
+    modem.hooks["AT+CGAUTH?"] = swap
+    rc, out = env.run_helper()
+    self.assertIn("SIM changed, starting over", out)
+    self.assertStatus("pending", "call-up")
+    self.assertEqual(modem.commands[:3], ["AT", "AT+CGAUTH?", "AT"])  # no write after the first read
+    self.assertEqual(len(self.writes()), 1)
+
+  def test_a_sim_the_state_file_does_not_show_holds_after_two_tries(self):
+    env = self.env
+    modem = env.start_modem()
+    env.store_write("chap", USER, PASSWORD)
+    modem.iccid_now = "8900000000000000002"
+    env.run_helper()
+    self.assertStatus("error", "sim-changed")
+    self.assertEqual(self.writes(), [])
+    self.assertEqual(modem.commands.count("AT+QCCID"), 3)
+
+  def test_the_reset_checks_the_sim_too(self):
+    env = self.env
+    modem = env.start_modem()
+    env.store_write("chap", USER, PASSWORD)
+    env.clock.at(35, lambda: setattr(modem, "iccid_now", COMMA_ICCID))  # during the 30 s data wait
+    env.run_helper()
+    self.assertStatus("comma-sim")
+    self.assertEqual(len(self.writes()), 1)
+    self.assertEqual(self.resets(), [])
+    self.assertEqual(modem.commands[-3:], ["AT", "AT+QNETDEVSTATUS?", "AT+QCCID"])
+
+
+class TestBootGeneration(HelperTest):
+  def test_the_first_run_of_a_boot_records_the_store_whatever_its_outcome(self):
+    for first in ("incomplete", "modem-not-found", "unmanaged"):
+      with self.subTest(first=first):
+        env = Env(self)
+        try:
+          modem = env.start_modem(profile=(2, USER, PASSWORD), show_password=False, call=True)
+          if first == "incomplete":
+            env.store_write("chap", USER, "")
+          elif first == "unmanaged":
+            env.store_write("")
+          else:
+            env.store_write("chap", USER, PASSWORD)
+            env.set_state(state="INITIALIZING")
+          env.run_helper()
+          self.assertEqual(json.loads(Path(env.status).read_text())["status"], first)
+          run = json.loads(Path(env.run).read_text())
+          self.assertEqual(run["boot_gen"], env.helper().store_gen())
+          # A save made later this boot is new, even though the modem shows the same user and hides the password.
+          env.clock.pause(5)
+          env.set_state(state="CONNECTED")
+          env.store_write("chap", USER, PASSWORD)
+          env.run_helper()
+          self.assertEqual(json.loads(Path(env.status).read_text())["status"], "pending")
+          self.assertEqual(len([c for c in modem.commands if c.startswith("AT+CGAUTH=")]), 1)
+        finally:
+          env.close()
+
+
+class TestRerun(HelperTest):
+  def test_a_store_change_after_the_last_check_asks_for_another_run(self):
+    env = self.env
+    env.start_modem()
+    env.set_state(state="INITIALIZING")
+    env.store_write("chap", USER, PASSWORD)
+    module = env.helper()
+    module.RUN_LIMIT = 30.0
+    env.clock.at(29.5, lambda: env.store_write("chap", USER, "Zq7-dummy-other"))
+    rc, out = env.run_helper(module=module)
+    self.assertEqual(rc, module.RERUN_EXIT)
+    self.assertEqual(rc, 75)
+    self.assertIn("asking for another run", out)
+    self.assertNotIn("Zq7-dummy-other", out)
+
+  def test_no_rerun_when_the_store_did_not_change(self):
+    env = self.env
+    env.start_modem()
+    env.set_state(state="INITIALIZING")
+    env.store_write("chap", USER, PASSWORD)
+    module = env.helper()
+    module.RUN_LIMIT = 30.0
+    rc, _ = env.run_helper(module=module)
+    self.assertEqual(rc, 0)
+    self.assertStatus("modem-not-found")
 
 
 class TestStatic(unittest.TestCase):

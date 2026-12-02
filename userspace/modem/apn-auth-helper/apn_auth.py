@@ -56,6 +56,10 @@ VANISH_POLL = 0.1
 RESET_SPACING = 600.0
 RESETS_PER_BOOT = 2
 PORT_RESTARTS = 2
+SIM_RESTARTS = 2
+# Exit status when the store changed after the run's last check of it: the unit restarts the helper only for this
+# status (RestartForceExitStatus=75), because the .path unit does not fire for changes made while the run is active.
+RERUN_EXIT = 75
 
 MODES = {0: "none", 1: "pap", 2: "chap"}
 now = time.monotonic    # CLOCK_MONOTONIC, the clock of stock's seconds_since_boot
@@ -75,6 +79,10 @@ class Changed(Exception):
 
 class PortChanged(Exception):
   """The modem left CONNECTED or its AT port link changed: it re-enumerated."""
+
+
+class SimChanged(Exception):
+  """The SIM is not the one the run checked: start over, so the comma-SIM and modem gates run again."""
 
 
 class Rejected(Exception):
@@ -261,8 +269,28 @@ class Session:
       self.fd = None
 
   def recheck(self):
-    if not ready(modem_state()) or link_id() != self.link:
+    state = modem_state()
+    if not ready(state) or link_id() != self.link:
       raise PortChanged()
+    if state["iccid"] != self.helper.iccid:
+      raise SimChanged()
+
+  def sim_check(self):
+    """Right before a write or a reset, under the lock: the SIM the modem has now, read by the helper itself.
+
+    Stock's state file can lag a SIM change (an eSIM profile switch, or a re-init while the lock was held)."""
+    try:
+      lines = self.cmd("AT+QCCID", "+QCCID:")
+    except Rejected:
+      raise Done("error", "iccid") from None
+    iccid = lines[0].split(":", 1)[1].strip().rstrip("F") if lines else ""
+    if not iccid:
+      raise Done("error", "iccid")
+    if iccid.startswith(COMMA_SIM_PREFIX):
+      say("comma SIM: nothing sent")
+      raise Done("comma-sim")
+    if iccid != self.helper.iccid:
+      raise SimChanged()
 
   def hello(self):
     try:
@@ -405,9 +433,11 @@ class Helper:
     self.check = check
     self.deadline = now() + RUN_LIMIT
     self.sha = own_sha()
-    self.gen = self.mode = self.kind = self.readback = self.data = self.first = None
+    self.gen = self.mode = self.kind = self.readback = self.data = self.first = self.iccid = None
     self.first_new = False
     self.run = None
+    self.sim_restarts = 0
+    self.rerun = False
 
   # --- files -------------------------------------------------------------------------------------------------------
 
@@ -426,11 +456,15 @@ class Helper:
     self.status("working", detail, running=True)
 
   def load_run(self):
+    """The run record of this boot. The first run of a boot creates it, whatever its outcome, and records the store
+    generation it found: the settings that existed at boot, the only ones the hidden-password rule trusts."""
     boot = read_small(BOOT_ID, 64) or ""
     run = read_json(RUN)
     if (not isinstance(run, dict) or run.get("boot_id") != boot or not isinstance(run.get("gens"), dict)
         or type(run.get("resets")) is not int or not isinstance(run.get("last_reset"), (int, float, type(None)))):
-      run = {"boot_id": boot, "boot_gen": None, "gens": {}, "resets": 0, "last_reset": None}
+      run = {"boot_id": boot, "boot_gen": self.gen, "gens": {}, "resets": 0, "last_reset": None}
+      self.run = run
+      self.save_run()
     self.run = run
 
   def save_run(self):
@@ -535,6 +569,7 @@ class Helper:
   def main(self):
     while True:
       self.gen, self.readback, self.data = store_gen(), None, None
+      self.load_run()
       if self.gen is None:
         say("no settings: nothing to do")
         self.finish("unmanaged")
@@ -546,11 +581,33 @@ class Helper:
             say("settings changed, starting over")
             continue
           self.finish("error", "deadline")
+        except SimChanged:
+          self.sim_restarts += 1
+          if self.sim_restarts <= SIM_RESTARTS and now() < self.deadline:
+            say("SIM changed, starting over")
+            continue
+          self.finish("error", "sim-changed")
         except Done as done:
           self.finish(done.status, done.detail)
-      if self.check or store_gen() == self.gen or now() >= self.deadline:
+      if self.check or store_gen() == self.gen:
+        return
+      if now() >= self.deadline:
+        # The store changed after the last check: exit RERUN_EXIT so that the unit starts a new run.
+        say("settings changed at the end of the run: asking for another run")
+        self.rerun = True
         return
       say("settings changed during the run, checking again")
+
+  def gate(self, state):
+    """No AT command for an unknown modem or the comma SIM; remembers the SIM this run checked."""
+    self.kind = modem_kind(state["modem_version"])
+    if self.kind is None:
+      say("not supported on this modem: nothing sent")
+      raise Done("unsupported", "unknown-modem")
+    if state["iccid"].startswith(COMMA_SIM_PREFIX):
+      say("comma SIM: nothing sent")
+      raise Done("comma-sim")
+    self.iccid = state["iccid"]
 
   def once(self):
     values = read_store()
@@ -560,19 +617,9 @@ class Helper:
       say({"unmanaged": "auth not set: nothing to do", "invalid": "settings invalid: nothing sent",
            "incomplete": "user name or password empty: nothing sent"}[want])
       raise Done(want)
-    self.load_run()
     self.load_first()
     state, link = self.wait_ready(0.0 if self.check else DEBOUNCE)
-    self.kind = modem_kind(state["modem_version"])
-    if self.kind is None:
-      say("not supported on this modem: nothing sent")
-      raise Done("unsupported", "unknown-modem")
-    if state["iccid"].startswith(COMMA_SIM_PREFIX):
-      say("comma SIM: nothing sent")
-      raise Done("comma-sim")
-    if self.run["boot_gen"] is None:
-      self.run["boot_gen"] = self.gen
-      self.save_run()
+    self.gate(state)
     entry = self.entry()
     if entry.get("blocked") in ("mismatch", "lost-after-reset") and not self.check:
       say("this setting already failed this boot: nothing sent")
@@ -596,7 +643,8 @@ class Helper:
         if restarts > PORT_RESTARTS:
           raise Done("error", "port-changed") from None
         say("modem port changed, starting over")
-        _, link = self.wait_ready(old=link)
+        state, link = self.wait_ready(old=link)
+        self.gate(state)  # a re-enumerated modem may hold another SIM: the fresh state is checked again
     if outcome == "present":
       say("profile matches")
       raise Done("applied", "present")
@@ -637,6 +685,7 @@ class Helper:
           return "resume", self.data
         return "present", None
       at.recheck()
+      at.sim_check()
       self.working("write")
       entry["written"], entry["settled"] = True, False
       self.save_run()
@@ -696,6 +745,7 @@ class Helper:
           say("data call state unknown: no restart")
           raise Done("pending", "restart")
         at.recheck()
+        at.sim_check()
         entry["reset"] = True
         run["resets"] += 1
         run["last_reset"] = now()
@@ -768,6 +818,8 @@ def main(argv=None):
   helper = Helper(check)
   try:
     helper.main()
+    if helper.rerun:
+      return RERUN_EXIT
   except Exception as e:  # noqa: BLE001 - the type only, never its text
     say("stopped on " + type(e).__name__)
     try:

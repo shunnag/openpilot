@@ -3,7 +3,7 @@ Subject: [PATCH] Run the AGNOS 20.7 APN-auth helper beside stock modem.py
 diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
 --- a/launch_chffrplus.sh
 +++ b/launch_chffrplus.sh
-@@ -153,6 +153,104 @@
+@@ -153,6 +153,108 @@
    return 0
  }
  
@@ -57,8 +57,10 @@ diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
 +    wpa3_apn_helper_state inactive stock-manages-auth
 +    return 0
 +  fi
++  # The same literals as compose.py's APN_HELPER_STOCK_LITERALS, plus the DIAL_CID line below.
 +  for literal in 'AT_PORT = "/dev/modem_at0"' 'STATE_PATH = "/dev/shm/modem"' 'AT_LOCK = "/dev/shm/modem.lock"' \
-+                 'LOCK_NB' 'self._silent_since = None'; do
++                 'LOCK_NB' 'self._silent_since = None' 'WEBBING_ICCID_PREFIX = "8985235"' '"INITIALIZING"' '"CONNECTED"' \
++                 '"modem_version"'; do
 +    if ! grep -Fq -- "$literal" "$stock"; then
 +      wpa3_apn_helper_state inactive stock-changed
 +      return 0
@@ -80,9 +82,11 @@ diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
 +    fi
 +  done
 +  # Runtime units only: no [Install], gone after a reboot. No Restart=: the next boot or settings change retries.
++  # Exit 75 alone restarts the helper: the store changed when its run ended, and the .path unit does not fire for
++  # changes made while the service runs.
 +  printf -v service '%s\n' '[Unit]' 'Description=WPA3 fork: APN auth helper (CID 1 profile)' \
 +    "ConditionPathExists=$store_dir/settings.json" '' '[Service]' 'Type=oneshot' 'User=comma' 'NoNewPrivileges=yes' \
-+    "ExecStart=$python -I -u $helper" 'TimeoutStartSec=600'
++    "ExecStart=$python -I -u $helper" 'TimeoutStartSec=600' 'RestartForceExitStatus=75' 'RestartSec=10'
 +  printf -v path_unit '%s\n' '[Unit]' 'Description=WPA3 fork: run the APN auth helper when its settings change' '' \
 +    '[Path]' "PathChanged=$store_dir/settings.json" 'Unit=wpa3-apn-auth.service'
 +  # A second launcher run in the same boot finds the same units and starts nothing.
@@ -108,7 +112,7 @@ diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
  function agnos_init {
    # TODO: move this to agnos
    sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
-@@ -179,6 +277,7 @@
+@@ -179,6 +281,7 @@
    fi
  
    wpa3_supplicant_override

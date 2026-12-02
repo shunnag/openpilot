@@ -231,7 +231,7 @@
     "modem": {
       "helper": "apn-auth",
       "path": "userspace/modem/apn-auth-helper/apn_auth.py",
-      "sha256": "ff396e53a5fd260b8d72b7f06bcc163f7549137d032b0c18a2ab7b00d19a315a",
+      "sha256": "e9d699a22502fdfde5e4315c1b18763dd33d96c4438c9c9ff6284d2503630bdd",
       "stock_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
       "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
     }

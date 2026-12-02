@@ -81,7 +81,8 @@ APN_HELPER_PATCHES = {
 }
 APN_HELPER_ALLOWED_IMPORTS = frozenset({"csv", "errno", "fcntl", "hashlib", "json", "os", "select", "sys", "termios", "time"})
 # Every AT command the helper may send: exact strings, and f-strings by their first literal part.
-APN_HELPER_AT = frozenset({"AT", "AT+CGAUTH?", "AT+QNETDEVSTATUS?", "AT+CFUN=1,1", 'AT+CGAUTH=1,0,"",""', "AT+QICSGP=1"})
+APN_HELPER_AT = frozenset({"AT", "AT+CGAUTH?", "AT+QNETDEVSTATUS?", "AT+CFUN=1,1", 'AT+CGAUTH=1,0,"",""', "AT+QICSGP=1",
+                           "AT+QCCID"})
 APN_HELPER_AT_PREFIXES = ("AT+CGAUTH=1,", 'AT+QICSGP=1,1,"')
 # Checked on every string constant and f-string part (not on comments).
 APN_HELPER_FORBIDDEN = ("modem_at1", "sudo", "CFUN=0", "COPS", "QNETDEVCTL", "QCFG", "CGDCONT")

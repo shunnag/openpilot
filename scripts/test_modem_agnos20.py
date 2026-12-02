@@ -34,9 +34,9 @@ STOCK_206_REFERENCE = ROOT / "follow/reference/agnos20.6/modem.py"
 # The first AGNOS 20.7 build's stock modem.py (system c41b3d24, agnos-builder c467c5e2, #769: no pppd, ECM on wwan0).
 # Its {"override": "none"} decision is kept as a fixture form.
 STOCK_207_SHA256 = "3d4197b2dc70c485c66c17ba99a1754a08b7380487a9b29d5d6dcd67883379c1"
-# The respun AGNOS 20.7 (openpilot #39488 head 010afbf7f, system 66727bc3, /BUILD c424d62ec): agnos-builder master
-# modem.py c00d5ef6 (#770 no-data reset, #775 lte.service merged, GPIO power) and modem.service with ExecStopPost.
-STOCK_207R_SHA256 = "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf"
+# The respun AGNOS 20.7 (openpilot #39488 head d15187655, system 9ddbd5e1, /BUILD 80a7ead02): agnos-builder master
+# modem.py dbb470ff (#770 no-data reset, #775 lte.service merged, #776 default-route metric 2000) and modem.service with ExecStopPost.
+STOCK_207R_SHA256 = "edfc95da4e261e387b274b8b576642ee9f56923b9b640e5e2e69b8939c723617"
 SERVICE_207R_SHA256 = "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
 STOCK_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.py"
 SERVICE_207_REFERENCE = ROOT / "follow/reference/agnos20.7/modem.service"
@@ -388,11 +388,11 @@ class TestAgnos20Compose(unittest.TestCase):
 
   def test_real_207_pin_g2_hashes_and_g8_probe(self):
     pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
-    # The respun 20.7 of #39488 head 010afbf7f.
+    # The respun 20.7 of #39488 head d15187655.
     self.assertEqual(pin["derived_from"], {
       "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
-      "system_hash_raw": "66727bc3ae109191ccc1b037c05e106bac1692acfe27847f0365825d1b9a5ee0",
+      "system_hash_raw": "9ddbd5e1cb9b1b0faa9edf1135902500e9641ff4b37eead059e476c108de6fd9",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
       "other_partitions": {**compose.manifest_other_partitions(json.loads((compose_fixture.REF / compose.MANIFEST).read_text())),
                            **BOOTLOADERS_207},
@@ -445,7 +445,7 @@ class TestAgnos20Compose(unittest.TestCase):
         self.assertIn("G3: OK: agnos.py blob matches and launcher patch launcher-wpa3-noperm.patch applies\n", result.stdout)
         self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
         self.assertIn(f"G9: OK: AGNOS 20.7 APN UI with pinned APN-auth helper {helper_sha[:9]}; stock modem.py contract holds "
-                      "on reviewed 88c026da9\n", result.stdout)
+                      "on reviewed edfc95da4\n", result.stdout)
         commit, inputs = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto", apn_family=family)
         self.assertEqual(inputs, compose.compose_inputs(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto",
                                                         apn_family=family))

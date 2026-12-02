@@ -201,7 +201,7 @@
     "derived_from": {
       "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
-      "system_hash_raw": "66727bc3ae109191ccc1b037c05e106bac1692acfe27847f0365825d1b9a5ee0",
+      "system_hash_raw": "9ddbd5e1cb9b1b0faa9edf1135902500e9641ff4b37eead059e476c108de6fd9",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
       "other_partitions": {
         "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
@@ -232,7 +232,7 @@
       "helper": "apn-auth",
       "path": "userspace/modem/apn-auth-helper/apn_auth.py",
       "sha256": "e9d699a22502fdfde5e4315c1b18763dd33d96c4438c9c9ff6284d2503630bdd",
-      "stock_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
+      "stock_sha256": "edfc95da4e261e387b274b8b576642ee9f56923b9b640e5e2e69b8939c723617",
       "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
     }
   }

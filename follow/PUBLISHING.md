@@ -269,9 +269,9 @@ A derived pin inherits the map. G2 checks it on exact and derived pins that carr
 the map from the build's upstream manifest. This review metadata is excluded from `WPA3-Inputs`.
 In follow mode `off`, an unprobed system still only warns at G8.
 A stock boot kernel change holds publication until a new WPA3 kernel is built and pinned.
-The `20.7` entry (openpilot #39488, a draft, respun at head `010afbf7f`) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
+The `20.7` entry (openpilot #39488, a draft, respun at head `d15187655`) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
 boot `54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309` (built on comma's kernel `17cbf506c`),
-stock boot `fcf2f84d…` and stock system `66727bc3…` (`/BUILD` agnos-builder `c424d62ec`, with #770 and #775),
+stock boot `fcf2f84d…` and stock system `9ddbd5e1…` (`/BUILD` agnos-builder `80a7ead02`, with #770, #775 and #776),
 with its v2 system probe and tag 8 in allocated_tags.
 The 20.7 pin records the new XBL (`f289f018…`) and ABL (`c8270604…`). Its `xbl_config`, `aop` and `devcfg` hashes match 20.6.
 Its `agnos_py_blob` is `124f74ef…`, the blob the 20.6 pin lists as reviewed.
@@ -375,16 +375,16 @@ behaviour.
 
 ## AGNOS 20.7 APN-auth helper
 
-AGNOS 20.7's stock `/usr/comma/modem.py` (`88c026da…`, agnos-builder master blob `c00d5ef6`) brings data up over
-the modem's USB Ethernet and also powers the modem with its GPIOs; `modem.service` (`4d39beb6…`) runs it as
-`comma`. The fork does not replace it. A helper pin ships a small standard-library program beside it:
+AGNOS 20.7's stock `/usr/comma/modem.py` (`edfc95da…`, agnos-builder master blob `dbb470ff`) brings data up over
+the modem's USB Ethernet and powers the modem with its GPIOs. #776 sets its default-route metric to 2000.
+`modem.service` (`4d39beb6…`) runs it as `comma`. The fork does not replace it. A helper pin ships a small standard-library program beside it:
 
 ```json
 "modem": {
   "helper": "apn-auth",
   "path": "userspace/modem/apn-auth-helper/apn_auth.py",
   "sha256": "<SHA-256 of the helper>",
-  "stock_sha256": "88c026da9220450f38bbf115f61f825f111b7fb976e5e8b94e3df118921be0bf",
+  "stock_sha256": "edfc95da4e261e387b274b8b576642ee9f56923b9b640e5e2e69b8939c723617",
   "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
 }
 ```

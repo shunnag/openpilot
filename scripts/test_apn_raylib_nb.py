@@ -13,8 +13,8 @@ import test_modem_agnos20 as fixture
 from test_ui_worker import plus_minus
 
 JA_PO = "openpilot/selfdrive/ui/translations/app_ja.po"
-# WPA3-Inputs of the helper pin fixture (test_helper_pin_inputs_are_recorded), recorded at the helper commit.
-HELPER_INPUTS = {"nightly": "9c1d57a34643874848a4c513cd8a83733928457cb07c59c7ae257b216edd7f82", "release": "d50a3df1a67ae962cb7c517551966996666c91d6bf6730178b86a678c8a992d1"}
+# WPA3-Inputs of the helper pin fixture (test_helper_pin_inputs_are_recorded).
+HELPER_INPUTS = {"nightly": "26919bd744d1065fe99874289cc06b601c5a694fa7a1e7614d80652ea7d3601b", "release": "3a75e9befe4655b1dcf250c03eaada37d7f933503ba1606e9535a8d1f0b2bbe3"}
 # comma's 0.11.3 release (52b2b6265, 2026-11-20) appends these four entries, verbatim, after "✓ SUBSCRIBED".
 EXPMODE_JA_TAIL = (
   '#: openpilot/selfdrive/ui/layouts/settings/toggles.py\n'
@@ -203,8 +203,7 @@ class TestApnRaylibNb(unittest.TestCase):
             self.assertEqual(compose.inputs_hash(nb_noperm, helper, launcher, apn_family=family), off)
 
   def test_helper_pin_inputs_are_recorded(self):
-    # The first 20.7 build's pin with the APN-auth helper block: fixed boot values, so only the helper's sha256, the
-    # helper patches and this composer (live) can move it. Recorded with the composer of the helper commit.
+    # Use the first 20.7 build's fixed boot values with the current helper pin, patches and live composer.
     pin = json.loads((compose.ROOT / "scripts/fixtures/pin-20.7-first-build.json").read_text())
     pin["modem"] = fixture.helper_pin()
     resolved = {"mode": "pinned", "version": "20.7", "pin": pin}

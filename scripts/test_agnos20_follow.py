@@ -163,7 +163,7 @@ class TestAgnos20Follow(unittest.TestCase):
         patch_name = f"apn-auth-{family}-agnos20-helper.patch"
         self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
         self.assertIn(f"G9: OK: AGNOS 20.8 APN UI with pinned APN-auth helper {helper['sha256'][:9]}; stock modem.py contract "
-                      "holds on reviewed 88c026da9; derived pin: pins.py derives it only when the probed stock modem.py and "
+                      "holds on reviewed edfc95da4; derived pin: pins.py derives it only when the probed stock modem.py and "
                       "modem.service are the base pin's\n",
                       result.stdout)
         commit, _ = self.cli("compose.py", self.future_upstream, "--tether", "apply", "--apn", "auto", "--apn-family", family,

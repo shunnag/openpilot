@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from boot_fixture import PAGE, boot_image, identity_pair, mutate
 import compose
+import follow_state as fs
 import pins
 
 
@@ -99,6 +100,9 @@ class TestResolver(unittest.TestCase):
   def test_repository_207_pin_cli_and_probe(self):
     self.check_repository_pin_cli_and_probe("20.7")
 
+  def test_repository_208_pin_cli_and_probe(self):
+    self.check_repository_pin_cli_and_probe("20.8")
+
   def test_repository_207_pin_names_its_own_release_asset_and_tag(self):
     # Checked from the pin itself, so filling in the built boot image changes only agnos/pins.json.
     repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
@@ -111,11 +115,52 @@ class TestResolver(unittest.TestCase):
     self.assertEqual(boot["hash"], boot["hash_raw"])
     self.assertEqual(boot["url"], "https://github.com/shunnag/openpilot/releases/download/agnos-20.7-wpa3.8/boot-"
                      + boot["hash_raw"] + ".img.xz")
+    # 20.8 reuses this boot and tag (same stock boot, only the system changed); no other pin may.
     for version, other in repository.items():
-      if version != "20.7":
+      if version not in ("20.7", "20.8"):
         self.assertNotEqual(other["boot"]["hash_raw"], boot["hash_raw"], version)
         self.assertNotEqual(other["tag"], pin["tag"], version)
     self.assertNotIn(compose.AGNOS_PY_REVIEWED, pin["derived_from"])
+
+  def test_repository_208_pin_is_the_207_boot_with_the_206_modem_override(self):
+    # AGNOS 20.8 (agnos-builder #777) changes only the system image: it reverts the 20.7 modem changes.
+    repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
+    status = json.loads((compose.ROOT / "agnos/auto/status.json").read_text())
+    probes = json.loads((compose.ROOT / "agnos/auto/system_probe.json").read_text())
+    pin, pin_207, pin_206 = repository["20.8"], repository["20.7"], repository["20.6"]
+    compose.validate_pin("20.8", pin)
+    self.assertEqual((pin["tag"], pin["release_tag"]), ("wpa3.sae=8", "agnos-20.8-wpa3.8"))
+    self.assertIn(8, status["allocated_tags"])
+    # The same WPA3 boot as 20.7, named under its own release.
+    boot = pin["boot"]
+    self.assertEqual({key: value for key, value in boot.items() if key != "url"},
+                     {key: value for key, value in pin_207["boot"].items() if key != "url"})
+    self.assertEqual(boot["url"], "https://github.com/shunnag/openpilot/releases/download/agnos-20.8-wpa3.8/boot-"
+                     + boot["hash_raw"] + ".img.xz")
+    self.assertNotEqual(boot["url"], pin_207["boot"]["url"])
+    origin = pin["derived_from"]
+    self.assertEqual(origin, {**pin_207["derived_from"],
+                              "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f"})
+    self.assertNotIn(compose.AGNOS_PY_REVIEWED, origin)
+    self.assertEqual(pin["wpa_supplicant"], pin_207["wpa_supplicant"])
+    # The modem block is exactly the 20.6 override: 20.8's stock modem.py and modem.service are 20.6's again.
+    self.assertEqual(pin["modem"], pin_206["modem"])
+    self.assertFalse(compose.modem_helper(pin))
+    self.assertFalse(compose.modem_override_none(pin))
+    self.assertEqual(hashlib.sha256((compose.ROOT / "follow/reference/agnos20.6/modem.py").read_bytes()).hexdigest(),
+                     pin["modem"]["stock_sha256"])
+    self.assertEqual(hashlib.sha256((compose.ROOT / "follow/reference/agnos20/modem.service").read_bytes()).hexdigest(),
+                     pin["modem"]["service_sha256"])
+    probe = probes[origin["system_hash_raw"]]
+    self.assertEqual(probe["probed_by"], "system_probe.py v2")
+    self.assertEqual((probe["stock_modem_sha256"], probe["modem_service_sha256"], probe["stock_wpa_sha256"]),
+                     (pin["modem"]["stock_sha256"], pin["modem"]["service_sha256"], pin["wpa_supplicant"]["stock_sha256"]))
+    # Two pins may share one tag/hash identity; the tag/hash 1:1 rule (validate_union, G6) still holds between them.
+    fs.validate_union(repository, {})
+    with self.assertRaisesRegex(ValueError, "tag 'wpa3.sae=8' identifies different boot hashes"):
+      fs.validate_union({**repository, "20.8": {**pin, "boot": {**boot, "hash": "f" * 64, "hash_raw": "f" * 64}}}, {})
+    with self.assertRaisesRegex(ValueError, "has different tags"):
+      fs.validate_union({**repository, "20.8": {**pin, "tag": "wpa3.sae=9"}}, {})
 
   def check_repository_pin_cli_and_probe(self, version):
     self.version = version
@@ -341,14 +386,14 @@ class TestResolver(unittest.TestCase):
           self.resolve()
         self.assertEqual(self.calls, [])
     with tempfile.TemporaryDirectory() as directory:
-      self.version = "20.8"  # not pinned in agnos/pins.json, so the CLI reads the upstream manifest
+      self.version = "20.9"  # not pinned in agnos/pins.json, so the CLI reads the upstream manifest
       self.manifest[0]["url"] = "https://192.168.1.1/boot.img.xz"
       args = ["pins.py", "--repo", "unused.git", "--upstream", "upstream", "--out", str(Path(directory) / "pin.json")]
       stderr = io.StringIO()
       with patch("sys.argv", args), patch("pins.resolve_commit", return_value="upstream"), \
            patch("pins.fetch_boot", self.fetch), redirect_stdout(io.StringIO()), redirect_stderr(stderr):
         self.assertEqual(pins.main(), 1)
-      self.assertIn("PIN: FAIL: upstream AGNOS 20.8 boot URL refused", stderr.getvalue())
+      self.assertIn("PIN: FAIL: upstream AGNOS 20.9 boot URL refused", stderr.getvalue())
       self.assertEqual(self.calls, [])
 
   def test_download_failure_holds(self):

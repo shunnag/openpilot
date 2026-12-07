@@ -368,9 +368,9 @@ class TestAgnos20Compose(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "exactly one empty WPA3_MODEM_SHA256"):
       compose.check_modem_bundle(self.repo, tree, none, required=True)
 
-  def real_207_fixture(self, pin):
+  def real_207_fixture(self, pin, version="20.7"):
     # The fixture's agnos.py is not #39488's blob 124f74ef: the real head passes G3 in the follow run, not offline.
-    # 20.7 trees use raylib_nb, which the helper's APN UI forms need.
+    # 20.7 and 20.8 trees use raylib_nb, which the helper's APN UI forms need. 20.8 has 20.7's bootloaders.
     upstream, _ = self.modern_fixture(raylib_nb=True)
     agnos_py = compose.git(self.repo, "rev-parse", f"{upstream}:{compose.AGNOS_PY}").decode().strip()
     pin = deepcopy(pin)
@@ -381,10 +381,10 @@ class TestAgnos20Compose(unittest.TestCase):
         entry["hash_raw"] = pin["derived_from"][f'{entry["name"]}_hash_raw']
       elif entry["name"] in BOOTLOADERS_207:
         entry["hash_raw"] = BOOTLOADERS_207[entry["name"]]
-    launch = compose.blob(self.repo, upstream, "launch_env.sh").replace(b'"20.1"', b'"20.7"')
+    launch = compose.blob(self.repo, upstream, "launch_env.sh").replace(b'"20.1"', f'"{version}"'.encode())
     upstream = self.noperm_variant(self.variant_many({"launch_env.sh": launch, compose.MANIFEST: compose.manifest_bytes(manifest)},
                                                      upstream))
-    return upstream, {"mode": "pinned", "version": "20.7", "pin": pin}
+    return upstream, {"mode": "pinned", "version": version, "pin": pin}
 
   def test_real_207_pin_g2_hashes_and_g8_probe(self):
     pin = json.loads((ROOT / "agnos/pins.json").read_text())["20.7"]
@@ -475,6 +475,86 @@ class TestAgnos20Compose(unittest.TestCase):
                             text=True, capture_output=True, timeout=120)
     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     self.assertIn("PASS: wpa3_apn_helper launcher", result.stdout)
+
+  def test_real_208_pin_g2_hashes_and_g8_probe(self):
+    pins = json.loads((ROOT / "agnos/pins.json").read_text())
+    pin = pins["20.8"]
+    # AGNOS 20.8 (openpilot #39580, agnos-builder #777): 20.7's boot and bootloaders, a new system.
+    self.assertEqual(pin["derived_from"], {**pins["20.7"]["derived_from"],
+                                           "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f"})
+    upstream, resolved = self.real_207_fixture(pin, "20.8")
+    pin_file = self.work / "real-20.8-pin.json"
+    pin_file.write_text(json.dumps(resolved))
+    result = self.cli("gates.py", upstream, "--skip-download", pin_file=pin_file)
+    self.assertIn("G1: OK: AGNOS 20.8 has pin agnos-20.8-wpa3.8\n", result.stdout)
+    self.assertIn("G2: OK: stock boot/system hashes match derived_from and other partitions match the reviewed pin\n", result.stdout)
+    self.assertIn("G8: WARN: probed stock wpa_supplicant and override agree", result.stdout)
+    self.assertNotIn("has not been probed", result.stdout + result.stderr)
+    manifest = json.loads(compose.blob(self.repo, upstream, compose.MANIFEST))
+    for name in ("boot", "system", "xbl", "abl"):
+      changed = deepcopy(manifest)
+      next(entry for entry in changed if entry["name"] == name)["hash_raw"] = "0" * 64
+      drift = self.variant_many({compose.MANIFEST: json.dumps(changed).encode()}, upstream)
+      with self.subTest(partition=name):
+        result = self.cli("gates.py", drift, "--skip-download", pin_file=pin_file, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("G2: FAIL: ", result.stderr)
+
+  def test_real_208_pin_ships_the_206_override_with_the_207_boot(self):
+    pins = json.loads((ROOT / "agnos/pins.json").read_text())
+    pin = pins["20.8"]
+    self.assertEqual((pin["tag"], pin["release_tag"]), ("wpa3.sae=8", "agnos-20.8-wpa3.8"))
+    self.assertEqual(pin["boot"]["hash_raw"], pins["20.7"]["boot"]["hash_raw"])
+    # 20.8 reverts the 20.7 modem changes: its stock modem.py and modem.service are 20.6's, so it pins 20.6's override.
+    self.assertEqual(pin["modem"], pins["20.6"]["modem"])
+    self.assertEqual(pin["modem"], {"path": "userspace/modem/agnos-20.6/modem.py",
+                                    "sha256": hashlib.sha256(MODEM_206.read_bytes()).hexdigest(),
+                                    "stock_sha256": STOCK_206_SHA256, "service_sha256": SERVICE_SHA256})
+    self.assertEqual(hashlib.sha256(STOCK_206_REFERENCE.read_bytes()).hexdigest(), STOCK_206_SHA256)
+    probe = json.loads((ROOT / "agnos/auto/system_probe.json").read_text())[pin["derived_from"]["system_hash_raw"]]
+    self.assertEqual((probe["stock_modem_sha256"], probe["modem_service_sha256"]), (STOCK_206_SHA256, SERVICE_SHA256))
+    upstream, resolved = self.real_207_fixture(pin, "20.8")
+    pin_file = self.work / "real-20.8-modem.json"
+    pin_file.write_text(json.dumps(resolved))
+    for family in ("nightly", "release"):
+      with self.subTest(family=family):
+        patch_name = f"apn-auth-{family}-agnos20-nb.patch"
+        result = self.cli("gates.py", upstream, "--skip-download", "--tether", "apply", "--apn", "auto",
+                          "--apn-family", family, pin_file=pin_file)
+        self.assertIn("G3: OK: agnos.py blob matches and launcher patch launcher-wpa3-noperm.patch applies\n", result.stdout)
+        self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
+        self.assertIn("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified\n", result.stdout)
+        commit, inputs = compose.compose(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto", apn_family=family)
+        self.assertEqual(inputs, compose.compose_inputs(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto",
+                                                        apn_family=family))
+        # The noperm launcher's frozen composer digest (3b86d757b) identifies these trees, not the live compose.py.
+        with patch.object(compose, "NOPERM_COMPOSE_SHA256", "0" * 64):
+          self.assertNotEqual(inputs, compose.compose_inputs(self.repo, upstream, deepcopy(resolved), tether="apply", apn="auto",
+                                                             apn_family=family))
+        for path in APN_UI_FILES:
+          self.assertTrue(compose.git(self.repo, "ls-tree", commit, "--", path), path)
+        self.assertEqual(compose.blob(self.repo, commit, compose.MODEM_PATH), MODEM_206.read_bytes())
+        self.assertTrue(compose.git(self.repo, "ls-tree", commit, "--", compose.MODEM_PATH).startswith(b"100644 blob "))
+        self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", compose.APN_HELPER_PATH))
+        launch = compose.blob(self.repo, commit, "launch_env.sh")
+        self.assertEqual(compose.launch_values(launch), ("20.8", "wpa3.sae=8", pin["boot"]["hash_raw"],
+                                                         pin["wpa_supplicant"]["stock_sha256"]))
+        self.assertEqual(compose.modem_values(launch), (STOCK_206_SHA256, SERVICE_SHA256, pin["modem"]["sha256"]))
+        self.assertNotIn(b"WPA3_APN_HELPER_", launch)
+        launcher = compose.blob(self.repo, commit, "launch_chffrplus.sh")
+        self.assertIn(b"  wpa3_supplicant_override\n  wpa3_modem_override\n", launcher)
+        self.assertNotIn(b"wpa3_apn_helper", launcher)
+        store = compose.blob(self.repo, commit, "openpilot/common/hardware/comma/apn_auth_store.py")
+        self.assertIn(b"/run/wpa3_modem_state", store)
+        self.assertNotIn(b"/run/wpa3_apn_helper_state", store)
+        compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+        message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
+        self.assertIn("WPA3-AGNOS: agnos-20.8-wpa3.8\nWPA3-Pin: pinned 20.8\nWPA3-Launcher-Patch: launcher-wpa3-noperm.patch\n", message)
+        self.assertIn(f"WPA3-APN-Patch: {patch_name} applied\n", message)
+        manifest = json.loads(compose.blob(self.repo, commit, compose.MANIFEST))
+        self.assertEqual(next(entry for entry in manifest if entry["name"] == "boot"), pin["boot"])
+        self.assertEqual(next(entry for entry in manifest if entry["name"] == "system")["hash_raw"],
+                         pin["derived_from"]["system_hash_raw"])
 
   def check_real_pin_g2_hashes_and_g8_probe(self, version, expected):
     upstream, _ = self.modern_fixture()

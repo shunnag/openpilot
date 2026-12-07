@@ -13,6 +13,15 @@
     "probed_by": "seed: .autofollow_1001/wf_r_supplicant.md",
     "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
   },
+  "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f": {
+    "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
+    "dpkg_version": "2:2.10-21ubuntu0.4",
+    "kernel_modules_present": false,
+    "modem_service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4",
+    "probed_by": "system_probe.py v2",
+    "stock_modem_sha256": "71b602d872b978781add8d50894f4904fbca757058f9cfeb505f7a9000add5b4",
+    "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+  },
   "51d33446c2ebcbf040bd24aaf172be099a0634176cd16f2f6c542202b6df5db9": {
     "changelog_head": "wpa (2:2.10-21ubuntu0.4) noble; urgency=medium",
     "dpkg_version": "2:2.10-21ubuntu0.4",

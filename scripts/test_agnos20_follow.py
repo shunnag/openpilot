@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline regression coverage for following AGNOS 20.x from the 20.7 and 20.6 pins."""
+"""Offline regression coverage for following AGNOS 20.x from the 20.8, 20.7 and 20.6 pins."""
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import hashlib
@@ -32,16 +32,18 @@ class TestAgnos20Follow(unittest.TestCase):
     self.state = fs.load()
     self.real_pin = deepcopy(self.state["manual"]["20.6"])
     self.real_207 = deepcopy(self.state["manual"]["20.7"])
+    self.real_208 = deepcopy(self.state["manual"]["20.8"])
     self.base = boot_image()
     self.system_hash = "9" * 64
     self.assertNotIn(self.system_hash, self.state["system_probe"])
     self.downloads, self.calls = {}, []
     self.agnos_py = pins.git_blob_id(compose.blob(self.repo, self.modern_upstream, compose.AGNOS_PY))
     # Substitute only stock provenance; keep the real release/WPA3 boot and
-    # userspace blocks. All seven bases deliberately have equivalent boots.
+    # userspace blocks. All eight bases deliberately have equivalent boots.
     for version in self.state["manual"]:
       self.set_base_stock(version, self.base)
-    self.future_upstream = self.follow_upstream("20.8", self.base)
+    # 20.8 is pinned, so the unpinned future version is 20.9.
+    self.future_upstream = self.follow_upstream("20.9", self.base)
 
   def set_base_stock(self, version, stock):
     url = f"https://example.invalid/agnos-{version}.img.xz"
@@ -83,7 +85,7 @@ class TestAgnos20Follow(unittest.TestCase):
     return rc, stdout.getvalue(), stderr.getvalue(), output
 
   def probe(self, **changes):
-    """A v2 probe record for the new system, by default with the 20.7 pin's stock modem.py and modem.service."""
+    """A v2 probe record for the new system, by default with the 20.7 pin's stock modem.py and modem.service (its helper)."""
     record = deepcopy(self.state["system_probe"][self.real_207["derived_from"]["system_hash_raw"]])
     self.assertEqual((record["stock_modem_sha256"], record["modem_service_sha256"]),
                      (self.real_207["modem"]["stock_sha256"], self.real_207["modem"]["service_sha256"]))
@@ -92,16 +94,23 @@ class TestAgnos20Follow(unittest.TestCase):
       del record[key]
     self.state["system_probe"][self.system_hash] = record
 
-  def test_208_same_boot_cli_derives_from_207_with_a_matching_probe(self):
+  def skip_208(self):
+    """Make the 20.8 base's stock kernel differ, so the next base with an equivalent kernel is 20.7 (its helper path).
+
+    The real 20.8 has 20.7's stock boot, so a same-kernel upstream now derives from 20.8 first."""
+    self.set_base_stock("20.8", mutate(self.base, PAGE + 12))
+
+  def test_209_same_boot_cli_derives_from_207_with_a_matching_probe(self):
+    self.skip_208()
     self.probe()
     original = deepcopy(self.state)
     rc, stdout, stderr, output = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
-    self.assertEqual(stdout, "PIN: OK: derived 20.8 from 20.7\n")
+    self.assertEqual(stdout, "PIN: OK: derived 20.9 from 20.7\n")
     self.assertEqual(stderr, "G8: WARN: advisory only; probed supplicant matches\n")
     resolved = json.loads(output.read_text())
     self.assertEqual({key: resolved[key] for key in ("mode", "version", "base")},
-                     {"mode": "derived", "version": "20.8", "base": "20.7"})
+                     {"mode": "derived", "version": "20.9", "base": "20.7"})
     pin = resolved["pin"]
     self.assertEqual(pin["release_tag"], "agnos-20.7-wpa3.8")
     self.assertEqual(pin["tag"], "wpa3.sae=8")
@@ -112,15 +121,60 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertFalse(compose.apn_ui_left_out(resolved, "auto"))
     # 20.7 lists no reviewed agnos.py blob, so the derived pin has none either.
     self.assertEqual(pin["derived_from"], {
-      "boot_url": upstream_url("20.8"),
+      "boot_url": upstream_url("20.9"),
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
       "other_partitions": self.real_207["derived_from"]["other_partitions"],
     })
-    self.assertEqual(self.calls, [pin["derived_from"]["boot_url"], self.state["manual"]["20.7"]["derived_from"]["boot_url"]])
+    self.assertEqual(self.calls, [pin["derived_from"]["boot_url"]] + [self.state["manual"][version]["derived_from"]["boot_url"]
+                                                                       for version in ("20.8", "20.7")])
     self.assertEqual(self.state, original)
 
-  def test_208_derived_from_207_holds_unless_the_probe_shows_the_reviewed_stock_modem(self):
+  def test_209_same_boot_derives_from_208_with_the_206_override_and_no_probe(self):
+    # 20.8 pins the 20.6 override (not the helper), so deriving from it needs no stock modem.py probe;
+    # the launcher still activates the override only on the pinned stock modem.py (on the device).
+    self.modern_upstream, _ = self.modern_fixture(raylib_nb=True)
+    self.future_upstream = self.follow_upstream("20.9", self.base, "20.8")
+    rc, stdout, stderr, pin_file = self.resolve_cli()
+    self.assertEqual(rc, 0, stdout + stderr)
+    self.assertEqual(stdout, "PIN: OK: derived 20.9 from 20.8\n")
+    self.assertEqual(stderr, "G8: WARN: system image has not been probed\n")
+    resolved = json.loads(pin_file.read_text())
+    pin = resolved["pin"]
+    self.assertEqual((pin["release_tag"], pin["tag"]), ("agnos-20.8-wpa3.8", "wpa3.sae=8"))
+    for key in ("boot", "modem", "wpa_supplicant"):
+      self.assertEqual(pin[key], self.real_208[key])
+    self.assertEqual(pin["modem"], self.real_pin["modem"])
+    self.assertEqual(pin["derived_from"], {
+      "boot_url": upstream_url("20.9"),
+      "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
+      "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
+      "other_partitions": self.real_208["derived_from"]["other_partitions"],
+    })
+    self.assertEqual(self.calls, [upstream_url("20.9"), self.state["manual"]["20.8"]["derived_from"]["boot_url"]])
+    patch_file = compose.ROOT / "patches/apn-auth-nightly-agnos20-nb.patch"
+    flags = ("--follow-mode", "off", "--tether", "apply", "--apn", "auto", "--apn-family", "nightly")
+    result = self.cli("gates.py", self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
+    for gate in ("G1", "G2", "G3", "G5", "G7", "G9"):
+      self.assertIn(f"{gate}: OK:", result.stdout)
+    self.assertIn(f"G5: OK: APN patch {patch_file.name} applies cleanly\n", result.stdout)
+    self.assertIn("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified\n", result.stdout)
+    commit, _ = self.cli("compose.py", self.future_upstream, "--tether", "apply", "--apn", "auto", "--apn-family", "nightly",
+                         pin_file=pin_file).stdout.splitlines()
+    launch = compose.blob(self.repo, commit, "launch_env.sh")
+    self.assertEqual(compose.launch_values(launch),
+                     ("20.9", "wpa3.sae=8", self.real_208["boot"]["hash_raw"], self.real_208["wpa_supplicant"]["stock_sha256"]))
+    self.assertEqual(compose.modem_values(launch), (modem_fixture.STOCK_206_SHA256, modem_fixture.SERVICE_SHA256,
+                                                   self.real_208["modem"]["sha256"]))
+    self.assertEqual(compose.blob(self.repo, commit, compose.MODEM_PATH), modem_fixture.MODEM_206.read_bytes())
+    self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", compose.APN_HELPER_PATH))
+    compose.check_modem_bundle(self.repo, commit, resolved, required=True)
+    message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
+    self.assertIn("WPA3-AGNOS: agnos-20.8-wpa3.8\nWPA3-Pin: derived 20.9 from 20.8\n", message)
+    self.assertIn(f"WPA3-APN-Patch: {patch_file.name} applied\n", message)
+
+  def test_209_derived_from_207_holds_unless_the_probe_shows_the_reviewed_stock_modem(self):
+    self.skip_208()
     other = "e" * 64
     cases = (
       (None, "PIN: FAIL: system image has not been probed\n"),
@@ -145,11 +199,12 @@ class TestAgnos20Follow(unittest.TestCase):
           self.assertEqual((stdout, stderr), ("", expected))
           self.assertFalse(output.exists())
 
-  def test_208_derived_from_207_ships_the_helper_for_both_apn_families(self):
+  def test_209_derived_from_207_ships_the_helper_for_both_apn_families(self):
+    self.skip_208()
     self.probe()
     # 20.7 trees use raylib_nb, the UI the helper's APN forms are made for.
     self.modern_upstream, _ = self.modern_fixture(raylib_nb=True)
-    self.future_upstream = self.follow_upstream("20.8", self.base)
+    self.future_upstream = self.follow_upstream("20.9", self.base)
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     resolved = json.loads(pin_file.read_text())
@@ -162,7 +217,7 @@ class TestAgnos20Follow(unittest.TestCase):
           self.assertIn(f"{gate}: OK:", result.stdout)
         patch_name = f"apn-auth-{family}-agnos20-helper.patch"
         self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
-        self.assertIn(f"G9: OK: AGNOS 20.8 APN UI with pinned APN-auth helper {helper['sha256'][:9]}; stock modem.py contract "
+        self.assertIn(f"G9: OK: AGNOS 20.9 APN UI with pinned APN-auth helper {helper['sha256'][:9]}; stock modem.py contract "
                       "holds on reviewed edfc95da4; derived pin: pins.py derives it only when the probed stock modem.py and "
                       "modem.service are the base pin's\n",
                       result.stdout)
@@ -173,20 +228,21 @@ class TestAgnos20Follow(unittest.TestCase):
         self.assertFalse(compose.git(self.repo, "ls-tree", commit, "--", compose.MODEM_PATH))
         launch = compose.blob(self.repo, commit, "launch_env.sh")
         self.assertEqual(compose.launch_values(launch),
-                         ("20.8", "wpa3.sae=8", self.real_207["boot"]["hash_raw"], self.real_207["wpa_supplicant"]["stock_sha256"]))
+                         ("20.9", "wpa3.sae=8", self.real_207["boot"]["hash_raw"], self.real_207["wpa_supplicant"]["stock_sha256"]))
         self.assertEqual(compose.helper_values(launch), (helper["sha256"], helper["stock_sha256"]))
         compose.check_modem_bundle(self.repo, commit, resolved, required=True)
         message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
-        self.assertIn("WPA3-AGNOS: agnos-20.7-wpa3.8\nWPA3-Pin: derived 20.8 from 20.7\n", message)
+        self.assertIn("WPA3-AGNOS: agnos-20.7-wpa3.8\nWPA3-Pin: derived 20.9 from 20.7\n", message)
         self.assertIn(f"WPA3-APN-Patch: {patch_name} applied\n", message)
 
-  def test_208_derived_from_206_keeps_the_206_bundle_for_both_apn_families(self):
-    # When the newest pin's stock boot differs, the next equivalent base is 20.6 and its modem bundle carries over.
+  def test_209_derived_from_206_keeps_the_206_bundle_for_both_apn_families(self):
+    # When the newer pins' stock boots differ, the next equivalent base is 20.6 and its modem bundle carries over.
+    self.skip_208()
     self.set_base_stock("20.7", mutate(self.base, PAGE + 12))
-    self.future_upstream = self.follow_upstream("20.8", self.base, "20.6")
+    self.future_upstream = self.follow_upstream("20.9", self.base, "20.6")
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
-    self.assertEqual(stdout, "PIN: OK: derived 20.8 from 20.6\n")
+    self.assertEqual(stdout, "PIN: OK: derived 20.9 from 20.6\n")
     resolved = json.loads(pin_file.read_text())
     pin = resolved["pin"]
     self.assertEqual((pin["release_tag"], pin["tag"]), ("agnos-20.6-wpa3.7", "wpa3.sae=7"))
@@ -195,15 +251,15 @@ class TestAgnos20Follow(unittest.TestCase):
       self.assertEqual(pin[key], self.real_pin[key])
     # The 20.6 pin's reviewed agnos.py blob (#39508) carries over to the derived pin.
     self.assertEqual(pin["derived_from"], {
-      "boot_url": upstream_url("20.8"),
+      "boot_url": upstream_url("20.9"),
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
       "agnos_py_blobs_reviewed": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"],
       "other_partitions": self.real_pin["derived_from"]["other_partitions"],
     })
     self.assertEqual(self.real_pin["derived_from"]["agnos_py_blobs_reviewed"], ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"])
-    self.assertEqual(self.calls, [upstream_url("20.8")] + [self.state["manual"][version]["derived_from"]["boot_url"]
-                                                           for version in ("20.7", "20.6")])
+    self.assertEqual(self.calls, [upstream_url("20.9")] + [self.state["manual"][version]["derived_from"]["boot_url"]
+                                                           for version in ("20.8", "20.7", "20.6")])
     for family in ("nightly", "release"):
       with self.subTest(family=family):
         upstream = self.future_upstream
@@ -221,9 +277,9 @@ class TestAgnos20Follow(unittest.TestCase):
         commit, _ = self.cli("compose.py", upstream, "--apn", "auto", "--apn-family", family,
                              pin_file=pin_file).stdout.splitlines()
         launch = compose.blob(self.repo, commit, "launch_env.sh")
-        self.assertIn(b'AGNOS_VERSION="20.8"', launch)
+        self.assertIn(b'AGNOS_VERSION="20.9"', launch)
         self.assertEqual(compose.launch_values(launch),
-                         ("20.8", "wpa3.sae=7", self.real_pin["boot"]["hash_raw"], self.real_pin["wpa_supplicant"]["stock_sha256"]))
+                         ("20.9", "wpa3.sae=7", self.real_pin["boot"]["hash_raw"], self.real_pin["wpa_supplicant"]["stock_sha256"]))
         # The derived pin carries the 20.6 override rebuilt on stock 71b602d8.
         self.assertEqual(self.real_pin["modem"]["path"], str(modem_fixture.MODEM_206.relative_to(compose.ROOT)))
         self.assertEqual(compose.blob(self.repo, commit, "wpa3/modem.py"), modem_fixture.MODEM_206.read_bytes())
@@ -235,25 +291,25 @@ class TestAgnos20Follow(unittest.TestCase):
           compose.git(self.repo, "apply", "--cached", "--reverse", "--check", "--include=launch_chffrplus.sh",
                       str(compose.ROOT / "patches/launcher-modem-agnos20.patch"), env=env)
         message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
-        self.assertIn("WPA3-AGNOS: agnos-20.6-wpa3.7\nWPA3-Pin: derived 20.8 from 20.6\n", message)
+        self.assertIn("WPA3-AGNOS: agnos-20.6-wpa3.7\nWPA3-Pin: derived 20.9 from 20.6\n", message)
         self.assertIn(f"WPA3-APN-Patch: {patch_file.name} applied\n", message)
         manifest = json.loads(compose.blob(self.repo, commit, compose.MANIFEST))
         self.assertEqual(next(entry for entry in manifest if entry["name"] == "boot"), self.real_pin["boot"])
         self.assertEqual(next(entry for entry in manifest if entry["name"] == "system")["hash_raw"], self.system_hash)
 
-  def test_208_changed_stock_kernel_holds(self):
-    upstream = self.follow_upstream("20.8", mutate(self.base, PAGE + 12))
+  def test_209_changed_stock_kernel_holds(self):
+    upstream = self.follow_upstream("20.9", mutate(self.base, PAGE + 12))
     rc, stdout, stderr, output = self.resolve_cli(upstream=upstream)
     self.assertEqual(rc, 1, stdout + stderr)
     self.assertEqual(stdout, "")
-    self.assertIn("PIN: FAIL: kernel changed since 20.7, 20.6, 20.5, 20.2, 20.1, 19.9, 19.8:", stderr)
+    self.assertIn("PIN: FAIL: kernel changed since 20.8, 20.7, 20.6, 20.5, 20.2, 20.1, 19.9, 19.8:", stderr)
     self.assertIn("outside build identity", stderr)
     self.assertNotIn("PIN: OK:", stderr)
     self.assertFalse(output.exists())
 
   def test_same_kernel_with_different_bootloaders_holds_in_all_modes(self):
-    # Both bases have an equivalent kernel. The first match (20.7) reviewed different bootloaders.
-    upstream = self.follow_upstream("20.8", self.base, "20.6")
+    # All bases have an equivalent kernel. The first match (20.8) reviewed different bootloaders.
+    upstream = self.follow_upstream("20.9", self.base, "20.6")
     for mode in fs.MODES:
       with self.subTest(mode=mode):
         rc, stdout, stderr, output = self.resolve_cli(mode, upstream)
@@ -274,11 +330,12 @@ class TestAgnos20Follow(unittest.TestCase):
     for pin in self.state["manual"].values():
       pin["derived_from"].setdefault("other_partitions", self.real_pin["derived_from"]["other_partitions"])
     for expected, compared in (("20.10", ("20.11", "20.10")),
-                               ("20.7", ("20.11", "20.10", "20.7")),
-                               ("20.6", ("20.11", "20.10", "20.7", "20.6")),
-                               ("20.5", ("20.11", "20.10", "20.7", "20.6", "20.5")),
-                               ("20.2", ("20.11", "20.10", "20.7", "20.6", "20.5", "20.2")),
-                               ("20.1", ("20.11", "20.10", "20.7", "20.6", "20.5", "20.2", "20.1"))):
+                               ("20.8", ("20.11", "20.10", "20.8")),
+                               ("20.7", ("20.11", "20.10", "20.8", "20.7")),
+                               ("20.6", ("20.11", "20.10", "20.8", "20.7", "20.6")),
+                               ("20.5", ("20.11", "20.10", "20.8", "20.7", "20.6", "20.5")),
+                               ("20.2", ("20.11", "20.10", "20.8", "20.7", "20.6", "20.5", "20.2")),
+                               ("20.1", ("20.11", "20.10", "20.8", "20.7", "20.6", "20.5", "20.2", "20.1"))):
       with self.subTest(base=expected):
         self.calls.clear()
         upstream = self.follow_upstream("20.12", self.base, expected)
@@ -290,7 +347,7 @@ class TestAgnos20Follow(unittest.TestCase):
                          [self.state["manual"][version]["derived_from"]["boot_url"] for version in compared])
         self.set_base_stock(expected, changed)
 
-  def test_208_unprobed_system_is_pending_in_state_and_on(self):
+  def test_209_unprobed_system_is_pending_in_state_and_on(self):
     original = deepcopy(self.state)
     for mode in ("state", "on"):
       with self.subTest(mode=mode):

@@ -235,5 +235,45 @@
       "stock_sha256": "edfc95da4e261e387b274b8b576642ee9f56923b9b640e5e2e69b8939c723617",
       "service_sha256": "4d39beb62e8932ddbbd682cd5fab5ba70f4689037678a37f679b019ecbd795af"
     }
+  },
+  "20.8": {
+    "release_tag": "agnos-20.8-wpa3.8",
+    "tag": "wpa3.sae=8",
+    "derived_from": {
+      "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
+      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
+      "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
+      "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+      "other_partitions": {
+        "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
+        "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
+        "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+        "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
+        "devcfg": "f71df3a86958c093ba3969254c4db025187eef9385427f1ade946742939b43cc"
+      }
+    },
+    "boot": {
+      "name": "boot",
+      "url": "https://github.com/shunnag/openpilot/releases/download/agnos-20.8-wpa3.8/boot-54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309.img.xz",
+      "hash": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
+      "hash_raw": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
+      "size": 44075008,
+      "sparse": false,
+      "full_check": true,
+      "has_ab": true,
+      "ondevice_hash": "6569aeef1258a2219db904848f51357cc7c1ddbf830982a1937bf06659d2d9a5"
+    },
+    "wpa_supplicant": {
+      "path": "userspace/wpa_supplicant",
+      "sha256": "139be31dde5f000d99af5f2692b792989bb3d6cbe332d662b2ddf822de89fd93",
+      "copyright": "userspace/wpa_supplicant.copyright",
+      "stock_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+    },
+    "modem": {
+      "path": "userspace/modem/agnos-20.6/modem.py",
+      "sha256": "9a1f52fc6bdfdbcbb11335531d7088e48f9e75980acb19bd97471ed64ba4af3c",
+      "stock_sha256": "71b602d872b978781add8d50894f4904fbca757058f9cfeb505f7a9000add5b4",
+      "service_sha256": "371ce23460b7d13a365fb78e27202fbf43c95762a6d9d6b1003f0edd26924dc4"
+    }
   }
 }

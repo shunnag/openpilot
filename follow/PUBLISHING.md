@@ -280,6 +280,21 @@ It is NOT device-tested, so `device_tested` has no `agnos-20.7-wpa3.8` entry.
 Its `modem` object ships the APN-auth helper ([below](#agnos-207-apn-auth-helper)).
 The first 20.7 build (stock boot `7f0efff9…`, system `c41b3d24…`) was replaced by the respin and is kept only as
 the test fixture `scripts/fixtures/pin-20.7-first-build.json`, which freezes its `{"override": "none"}` identity.
+The `20.8` entry (openpilot #39580, agnos-builder #777 "revert the 20.7 modem.py changes") uses `agnos-20.8-wpa3.8` /
+`wpa3.sae=8` and the same WPA3 boot `54fb368f…` as 20.7: comma changed only the system image (stock system `51242fd7…`,
+`/BUILD` `8977c774`); the stock boot `fcf2f84d…`, the five other partitions and `agnos.py` `124f74ef…` are those of 20.7.
+Two pins may share one tag/hash identity: `validate_union` and G6 only refuse a tag that names two boot hashes, or a hash with two tags.
+20.8's stock `modem.py` (`71b602d8…`) and `modem.service` (`371ce234…`) are 20.6's again (pppd, `lte.service` and `lte.sh` are back),
+as its v2 system probe records, so its `modem` object is exactly the 20.6 override block:
+20.8 trees ship `userspace/modem/agnos-20.6/modem.py`, `launcher-modem-agnos20.patch` and the `-nb` APN UI forms, not the helper.
+The noperm launcher keeps these trees on the frozen composer digest.
+A 20.8 tree holds at G4 until the `agnos-20.8-wpa3.8` release has the boot asset.
+It is NOT device-tested, so `device_tested` has no `agnos-20.8-wpa3.8` entry.
+The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
+created, so those trees hold at G4 until comma moves them to 20.8.
+A later version with the same stock kernel now derives from 20.8 first and carries its override block
+without a stock `modem.py` probe check (that check applies only to helper bases); on the device the modem launcher
+still activates the override only when the stock `modem.py` and `modem.service` hashes match.
 
 Its optional `modem` object sits alongside `wpa_supplicant`:
 
@@ -374,6 +389,8 @@ from argv, logs, status JSON and `/run`. Stock SIGTERM handling and startup
 behaviour.
 
 ## AGNOS 20.7 APN-auth helper
+
+The helper is for AGNOS 20.7 only. AGNOS 20.8 reverted these stock changes, and its pin ships the 20.6 override instead.
 
 AGNOS 20.7's stock `/usr/comma/modem.py` (`edfc95da…`, agnos-builder master blob `dbb470ff`) brings data up over
 the modem's USB Ethernet and powers the modem with its GPIOs. #776 sets its default-route metric to 2000.

@@ -65,6 +65,17 @@
       "note": "agnos20_follow/device_test_206_log_ja.md",
       "stock_boot_hash_raw": "2388598cda7c5c09a44b8f2683ff473d7ce8096a545a1c4ea2ff1cff65456c5a",
       "stock_boot_url": "https://commadist.azureedge.net/agnosupdate/boot-2388598cda7c5c09a44b8f2683ff473d7ce8096a545a1c4ea2ff1cff65456c5a.img.xz"
+    },
+    "agnos-20.8-wpa3.8": {
+      "at": "2026-12-07",
+      "by": "seed",
+      "devices": [
+        "mici"
+      ],
+      "kernel_commit": "17cbf506c481e84827f309d5f55f7df71a0694f7",
+      "note": "agnos20_follow/device_test_208_log_ja.md",
+      "stock_boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
+      "stock_boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz"
     }
   },
   "last_auto_publish_at": null,

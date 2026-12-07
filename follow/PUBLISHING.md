@@ -288,8 +288,30 @@ Two pins may share one tag/hash identity: `validate_union` and G6 only refuse a 
 as its v2 system probe records, so its `modem` object is exactly the 20.6 override block:
 20.8 trees ship `userspace/modem/agnos-20.6/modem.py`, `launcher-modem-agnos20.patch` and the `-nb` APN UI forms, not the helper.
 The noperm launcher keeps these trees on the frozen composer digest.
+The pinned image was device-tested with 20.8 on one comma four on 2026-12-07 (`agnos20_follow/device_test_208_log_ja.md`),
+on a tree composed from comma's `nightly-chestnut` `ffe1a5ea0` (AGNOS 20.8) with `ui-wpa3-worker.patch`,
+`tethering-nat-worker.patch`, `apn-auth-nightly-agnos20-nb.patch`, `launcher-wpa3-noperm.patch`, `launcher-modem-agnos20.patch`
+and the 20.6 `modem.py` override (`9a1f52fc…`).
+From the fork's 20.6, the launcher's AGNOS update wrote the other slot after "Download & install" was tapped,
+with xbl, abl, boot and system from a computer over USB (`xbl_config`, `aop` and `devcfg` were already the same).
+The new XBL (`f289f018…`) and ABL (`c8270604…`) booted the signed WPA3 boot `54fb368f…`.
+On each of 3 boots (the first after the update, a reboot and a power cycle): `wpa3.sae=8`, SAE with PMF and H2E from boot,
+the modem override with LTE over PPP, no subsystem restarts or glink errors, and the owner saw the display come up
+with no red glow on black (#160).
+Also checked: the patched wpa_supplicant, the hotspot with LTE (a quick off/on kept one `openpilot-tethering` rule;
+off removed it and Wi-Fi went back to SAE by itself), and the return to 20.6 with `abctl --set_active` while the two
+slots had different XBL and ABL (GPT flags as before the test).
+APN authentication was checked only for its plumbing, with dummy credentials on a SIM that does not check them:
+CHAP, PAP, then off and delete each reconnected in 11–12 s with `ppp0` up; off also cleared CID 1's `CGAUTH` profile
+(readback ok); the credentials appeared in no journal, process argument, `/run`, `/tmp`, `/data/log` or `/dev/shm` file
+except pppd's 0600 auth file while authentication was on; the modem status screen showed the authentication type and
+no user name, password, IMEI, ICCID or IP address.
+On the first boot after the update the kernel log had `sde_rotator` "fail dqbuf … r:-512" lines (growing over time),
+not seen in the readings of the two later boots; the display worked on every boot.
+Not tested: `updated.py`, a Wi-Fi download or the release URL (the asset is not uploaded yet), a SIM that requires
+CHAP/PAP, WPA2-PSK on a mixed AP, driving, the comma 3X, AGNOS 20.7 and its helper, and long runs.
+`device_tested` has the `agnos-20.8-wpa3.8` entry (2026-12-07, `mici`).
 A 20.8 tree holds at G4 until the `agnos-20.8-wpa3.8` release has the boot asset.
-It is NOT device-tested, so `device_tested` has no `agnos-20.8-wpa3.8` entry.
 The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
 created, so those trees hold at G4 until comma moves them to 20.8.
 A later version with the same stock kernel now derives from 20.8 first and carries its override block

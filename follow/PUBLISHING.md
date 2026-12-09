@@ -308,10 +308,11 @@ except pppd's 0600 auth file while authentication was on; the modem status scree
 no user name, password, IMEI, ICCID or IP address.
 On the first boot after the update the kernel log had `sde_rotator` "fail dqbuf … r:-512" lines (growing over time),
 not seen in the readings of the two later boots; the display worked on every boot.
-Not tested: `updated.py`, a Wi-Fi download or the release URL (the asset is not uploaded yet), a SIM that requires
+Not tested: `updated.py`, a Wi-Fi download or the release URL, a SIM that requires
 CHAP/PAP, WPA2-PSK on a mixed AP, driving, the comma 3X, AGNOS 20.7 and its helper, and long runs.
 `device_tested` has the `agnos-20.8-wpa3.8` entry (2026-12-07, `mici`).
-A 20.8 tree holds at G4 until the `agnos-20.8-wpa3.8` release has the boot asset.
+The fork published the `agnos-20.8-wpa3.8` boot asset on 2026-12-07.
+Since then it has published 20.8 trees on `nightly`, `nightly-chestnut` and `release-*-staging`.
 The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
 created, so those trees hold at G4 until comma moves them to 20.8.
 A later version with the same stock kernel now derives from 20.8 first and carries its override block

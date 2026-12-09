@@ -267,7 +267,7 @@ Each partition name maps to its `hash_raw`, the SHA-256 of the raw image bytes, 
 The resolver holds publication if this map is absent, a partition is added or removed, or any `hash_raw` changes.
 A derived pin inherits the map. G2 checks it on exact and derived pins that carry it. New automatic pins record
 the map from the build's upstream manifest. This review metadata is excluded from `WPA3-Inputs`.
-In follow mode `off`, an unprobed system still only warns at G8.
+For a base without a `modem` block, an unprobed system still only warns at G8 in follow mode `off`.
 A stock boot kernel change holds publication until a new WPA3 kernel is built and pinned.
 The `20.7` entry (openpilot #39488, a draft, respun at head `d15187655`) uses `agnos-20.7-wpa3.8` / `wpa3.sae=8`,
 boot `54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309` (built on comma's kernel `17cbf506c`),
@@ -315,9 +315,8 @@ The fork published the `agnos-20.8-wpa3.8` boot asset on 2026-12-07.
 Since then it has published 20.8 trees on `nightly`, `nightly-chestnut` and `release-*-staging`.
 The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
 created, so those trees hold at G4 until comma moves them to 20.8.
-A later version with the same stock kernel now derives from 20.8 first and carries its override block
-without a stock `modem.py` probe check (that check applies only to helper bases); on the device the modem launcher
-still activates the override only when the stock `modem.py` and `modem.service` hashes match.
+For a later version with the same stock kernel, `pins.py` checks the 20.8 base first. It carries the override forward
+only if the new system's probe matches both stock file hashes. The modem launcher also checks both files on the device.
 
 Its optional `modem` object sits alongside `wpa_supplicant`:
 
@@ -346,9 +345,8 @@ the fork's +/- lines against stock 20.6 equal those against stock 20.5, the over
 stock's, every fork hunk of the old `_do_initializing` is unchanged in `_initialize`, and the wrapper and
 `_sync_ports` (non-blocking lock) are byte-identical to stock. The stock copy is in `follow/reference/agnos20.6/`.
 Never edit an override file in place: pins hash it.
-No gate compares `stock_sha256` with the system image. If a same-boot AGNOS changes the stock
-`modem.py`, the derived pin keeps its base's `modem` block, and the launcher leaves the override
-inactive (`inactive stock-hash`) until a matching override is pinned.
+If a same-boot AGNOS changes either stock `modem.py` or `modem.service`, `pins.py` holds the derived pin for review.
+On the device, the launcher reports `inactive stock-hash` for a `modem.py` mismatch or `inactive service-hash` for a unit mismatch.
 
 A pin can instead record that its AGNOS ships no override:
 
@@ -451,11 +449,10 @@ require the helper, the helper UI form, the helper launcher with both values and
 `wpa3/modem.py` or modem launcher. `--apn off` ships none of it. Trees of other pins must not contain
 `wpa3/apn_auth.py`.
 
-Derived pins: a helper block is reviewed for one stock `modem.py` and `modem.service`. `system_probe.py` v2 records
-`stock_modem_sha256` and `modem_service_sha256` (null when the image has no such file). `pins.py` derives a pin
-from a helper base only if the new system's probe has both values and they equal the base's `stock_sha256` and
-`service_sha256`. An unprobed system is a `probe` follow (it holds in modes `off` and `dryrun`), and a v1 probe
-without the values or any difference holds until the helper is reviewed for the new stock files. The probe
+`system_probe.py` v2 records `stock_modem_sha256` and `modem_service_sha256` (null when the image has no such file).
+To inherit a `modem` block, the new system's probe must match the base's `stock_sha256` and `service_sha256`.
+This applies to the helper, a file override and `"override": "none"`. An unprobed system holds in `off` and `dryrun`
+and requests a `probe` in `state` and `on`. A missing or mismatched hash holds publication for review in every mode. The probe
 values are not in `WPA3-Inputs`, so no published identity changes.
 
 Identity: no published tree uses a helper pin, so `inputs_hash` hashes `compose.py` live for this selection and adds

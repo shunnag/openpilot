@@ -84,11 +84,11 @@ class TestAgnos20Follow(unittest.TestCase):
       rc = pins.main()
     return rc, stdout.getvalue(), stderr.getvalue(), output
 
-  def probe(self, **changes):
-    """A v2 probe record for the new system, by default with the 20.7 pin's stock modem.py and modem.service (its helper)."""
-    record = deepcopy(self.state["system_probe"][self.real_207["derived_from"]["system_hash_raw"]])
-    self.assertEqual((record["stock_modem_sha256"], record["modem_service_sha256"]),
-                     (self.real_207["modem"]["stock_sha256"], self.real_207["modem"]["service_sha256"]))
+  def probe(self, version="20.7", **changes):
+    """Build a probe for the new system with the base's reviewed stock files unless a test changes them."""
+    pin = self.state["manual"][version]
+    record = deepcopy(self.state["system_probe"][pin["derived_from"]["system_hash_raw"]])
+    record.update(stock_modem_sha256=pin["modem"]["stock_sha256"], modem_service_sha256=pin["modem"]["service_sha256"])
     record.update(changes)
     for key in [key for key, value in changes.items() if value is ...]:
       del record[key]
@@ -130,15 +130,14 @@ class TestAgnos20Follow(unittest.TestCase):
                                                                        for version in ("20.8", "20.7")])
     self.assertEqual(self.state, original)
 
-  def test_209_same_boot_derives_from_208_with_the_206_override_and_no_probe(self):
-    # 20.8 pins the 20.6 override (not the helper), so deriving from it needs no stock modem.py probe;
-    # the launcher still activates the override only on the pinned stock modem.py (on the device).
+  def test_209_same_boot_derives_from_208_with_the_206_override_and_matching_probe(self):
+    self.probe("20.8")
     self.modern_upstream, _ = self.modern_fixture(raylib_nb=True)
     self.future_upstream = self.follow_upstream("20.9", self.base, "20.8")
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     self.assertEqual(stdout, "PIN: OK: derived 20.9 from 20.8\n")
-    self.assertEqual(stderr, "G8: WARN: system image has not been probed\n")
+    self.assertEqual(stderr, "G8: WARN: advisory only; probed supplicant matches\n")
     resolved = json.loads(pin_file.read_text())
     pin = resolved["pin"]
     self.assertEqual((pin["release_tag"], pin["tag"]), ("agnos-20.8-wpa3.8", "wpa3.sae=8"))
@@ -199,6 +198,31 @@ class TestAgnos20Follow(unittest.TestCase):
           self.assertEqual((stdout, stderr), ("", expected))
           self.assertFalse(output.exists())
 
+  def test_derived_override_forms_require_a_matching_modem_probe(self):
+    def resolve():
+      return pins.resolve(lambda path: compose.blob(self.repo, self.future_upstream, path),
+                          self.state["manual"], self.fetch, state=self.state)
+
+    for modem in (self.real_208["modem"], modem_fixture.modem_none_pin()):
+      self.state["manual"]["20.8"]["modem"] = modem
+      with self.subTest(modem=modem, probe="missing"):
+        self.state["system_probe"].pop(self.system_hash, None)
+        with self.assertRaises(fs.FollowNeeded) as caught:
+          resolve()
+        self.assertEqual((caught.exception.kind, caught.exception.key), ("probe", self.system_hash))
+
+      with self.subTest(modem=modem, probe="matching"):
+        self.probe("20.8")
+        resolved = resolve()
+        self.assertEqual((resolved["mode"], resolved["base"], resolved["pin"]["modem"]), ("derived", "20.8", modem))
+
+      for field, name in (("stock_modem_sha256", "/usr/comma/modem.py"), ("modem_service_sha256", "modem.service")):
+        with self.subTest(modem=modem, changed=field):
+          self.probe("20.8", **{field: "e" * 64})
+          with self.assertRaises(ValueError) as caught:
+            resolve()
+          self.assertIn(f"stock {name} changed since the base pin", str(caught.exception))
+
   def test_209_derived_from_207_ships_the_helper_for_both_apn_families(self):
     self.skip_208()
     self.probe()
@@ -240,6 +264,7 @@ class TestAgnos20Follow(unittest.TestCase):
     self.skip_208()
     self.set_base_stock("20.7", mutate(self.base, PAGE + 12))
     self.future_upstream = self.follow_upstream("20.9", self.base, "20.6")
+    self.probe("20.6")
     rc, stdout, stderr, pin_file = self.resolve_cli()
     self.assertEqual(rc, 0, stdout + stderr)
     self.assertEqual(stdout, "PIN: OK: derived 20.9 from 20.6\n")
@@ -319,7 +344,6 @@ class TestAgnos20Follow(unittest.TestCase):
         self.assertFalse(output.exists())
 
   def test_20x_derived_base_selection_is_numeric_and_requires_equivalent_boot(self):
-    self.probe()  # the 20.7 base ships the APN-auth helper: its stock modem.py must match by probe
     self.assertEqual(sorted(("20.2", "20.10", "20.1"), key=pins.version_key), ["20.1", "20.2", "20.10"])
     for version in ("20.10", "20.11"):
       self.state["manual"][version] = deepcopy(self.state["manual"]["20.2"])
@@ -338,6 +362,7 @@ class TestAgnos20Follow(unittest.TestCase):
                                ("20.1", ("20.11", "20.10", "20.8", "20.7", "20.6", "20.5", "20.2", "20.1"))):
       with self.subTest(base=expected):
         self.calls.clear()
+        self.probe(expected)
         upstream = self.follow_upstream("20.12", self.base, expected)
         resolved = pins.resolve(lambda name: compose.blob(self.repo, upstream, name), self.state["manual"], self.fetch,
                                 state=self.state, mode="off", branch="nightly")

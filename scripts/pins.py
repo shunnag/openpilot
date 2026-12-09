@@ -10,7 +10,7 @@ import re
 import sys
 
 from boot_download import check_boot_url, fetch_boot
-from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, check_other_partitions, error_text, launch_values, modem_helper, pin_description, resolve_commit, validate_pin
+from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, check_other_partitions, error_text, launch_values, pin_description, resolve_commit, validate_pin
 from follow_state import FollowNeeded, check_modem_probe, follow_exit, load, merged_pins, mode_value, resolve_supplicant, validate
 from kernel_equiv import equivalent, has_rsnxe, native_sae
 
@@ -110,14 +110,14 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
     agnos_py = git_blob_id(reader(AGNOS_PY))
     if agnos_py not in agnos_py_blobs(origin):
       raise ValueError(f"agnos.py changed since {base}: {agnos_py}")
-    if modem_helper(pin):
-      # The helper block was reviewed for one stock modem.py and modem.service: hold unless the probe shows the same.
-      check_modem_probe(pin["modem"], partition(manifest, "system")["hash_raw"], state)
+    system_hash = partition(manifest, "system")["hash_raw"]
+    if "stock_sha256" in pin.get("modem", {}):
+      check_modem_probe(pin["modem"], system_hash, state)
     derived = deepcopy(pin)
     derived["derived_from"] = {
       "boot_hash_raw": boot["hash_raw"],
       "boot_url": boot["url"],
-      "system_hash_raw": partition(manifest, "system")["hash_raw"],
+      "system_hash_raw": system_hash,
       "other_partitions": deepcopy(origin["other_partitions"]),
       "agnos_py_blob": agnos_py,
     }
@@ -128,8 +128,7 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
     if mode in ("state", "on") and derived.get('withdrawn') is None:
       # An inherited override is not an explicit manual pin for this new system.
       derived.pop("wpa_supplicant", None)
-    return finish({"mode": "derived", "version": version, "base": base, "pin": derived},
-                  derived["derived_from"]["system_hash_raw"])
+    return finish({"mode": "derived", "version": version, "base": base, "pin": derived}, system_hash)
   raise FollowNeeded("kernel", boot["hash_raw"], f"kernel changed since {', '.join(bases) or '(no base pins)'}: "
                    f"{'; '.join(reasons) or 'no stock boot available for comparison'}")
 

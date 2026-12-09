@@ -199,6 +199,18 @@ class TestResolver(unittest.TestCase):
     self.assertEqual(self.calls[0][2], self.manifest[0]["size"])
     self.assertIsNone(self.calls[1][2])
 
+  def test_19x_base_without_a_modem_block_derives_without_a_probe(self):
+    state = fs.load()
+    state["system_probe"] = {}
+    for mode in ("off", "dryrun"):
+      with self.subTest(mode=mode):
+        warnings = []
+        resolved = pins.resolve(lambda path: self.blob(None, None, path), self.pins, self.fetch,
+                                state=state, mode=mode, warn=warnings.append)
+        self.assertEqual((resolved["mode"], resolved["base"]), ("derived", "19.8"))
+        self.assertNotIn("modem", resolved["pin"])
+        self.assertEqual(warnings, ["G8: WARN: system image has not been probed"])
+
   def test_bases_are_numeric_descending(self):
     self.pins["19.10"] = deepcopy(self.pins["19.8"])
     url = "https://example.invalid/19.10.img.xz"

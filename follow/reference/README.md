@@ -15,3 +15,6 @@ intentionally absent until then:
 The first generated reference release is `agnos-19.9-wpa3.3`. The 19.9 replay
 uses `agnos-19.8-wpa3.2` as its risk baseline and reports missing closure/set
 references as dryrun SKIPs. This directory is never written by the workflow.
+Both releases were deleted on 2026-12-09. A replay downloads the boot image of
+every manual pin, so it stops at that download; the 20.5 and 20.7 releases were
+never uploaded either.

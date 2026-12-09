@@ -229,13 +229,19 @@ The real `20.1` entry in `agnos/pins.json` uses `agnos-20.1-wpa3.4` / `wpa3.sae=
 boot `cc3ce53477e58056309a0cab1ddcbd052ba69f9d8eb38e131a375db2c8cb9744`
 and the draft's stock provenance. Tag 4 is seeded in allocated_tags and the
 `7300706856…` system has the supplied supplicant probe. The `agnos-20.1-wpa3.4`
-boot asset was published on 2026-10-23. Offline checks use `--skip-download`;
+boot asset was published on 2026-10-23; the release was deleted on 2026-12-09,
+so a 20.1 tree holds at G4 until a new release is published and the pin is updated to it.
+Offline checks use `--skip-download`;
 production URL/download checks are unchanged and must pass before publication.
 The real `20.2` entry uses `agnos-20.2-wpa3.5` / `wpa3.sae=5`,
 boot `8781946a19efae45a007c7de683f59a9964f57d603cf75a0fa4339a80090359e`
 and stock system `8faed425…`, with its supplied supplicant probe and tag 5 seeded in allocated_tags.
 AGNOS 20.2's kernel only drops 3 latency tracers (comma #148).
-The `agnos-20.2-wpa3.5` boot asset was published on 2026-11-02; the same offline and production checks apply.
+The `agnos-20.2-wpa3.5` boot asset was published on 2026-11-02; the release was deleted on 2026-12-09,
+so a 20.2 tree holds at G4 until a new release is published and the pin is updated to it;
+the same offline and production checks apply.
+The `agnos-19.8-wpa3.1`, `agnos-19.8-wpa3.2` and `agnos-19.9-wpa3.3` releases were deleted the same day.
+The 19.8 and 19.9 pins stay, so 19.8 and 19.9 trees hold at G4 too.
 The `20.5` entry uses `agnos-20.5-wpa3.6` / `wpa3.sae=6`,
 boot `1e06f202cb8fb12c20017660476978ed1b75aa8b74b5bcb384e645093c24bfc3` (built on comma's kernel `d3b4243e2`),
 stock boot `b457040d…` and stock system `193e949c…`, with its supplicant probe and tag 6 in allocated_tags.

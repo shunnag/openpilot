@@ -55,9 +55,14 @@ bash follow/macmini/wpa3_hwsim_poll.sh \
   --self-test --dry-run --suite-repo "$PWD" --suite-commit "$WPA3_SUITE_COMMIT"
 ```
 
-公開済み `agnos-19.8-wpa3.2` の `.deb`（`6c25f125…`）と展開した binary
+`agnos-19.8-wpa3.2` の release の `.deb`（`6c25f125…`）と展開した binary
 （`139be31d…`）、Ubuntu の stock `.deb`（`dbb661fe…`）と binary（`b0f1c8ee…`）を
 固定 SHA256 で検証します。16 ケースすべて PASS で終了コード 0。
+この release は 2026-12-09 に削除したため、今の self-test は、
+この `.deb` のダウンロードで失敗します。
+同じ `.deb`（`6c25f125…`、同じサイズ）は `agnos-20.6-wpa3.7` と
+`agnos-20.8-wpa3.8` の release にも添付されているため、`runner.py` の
+参照先をそのどちらかに変えれば、self-test は直ります。
 結果 JSON と伏字済みログは
 `~/Library/Application Support/wpa3-hwsim/self-tests/` に保存します。
 失敗時も VM を停止します。self-test は常にローカルのみで push しません。

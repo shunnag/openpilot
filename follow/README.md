@@ -19,6 +19,12 @@ tizi. Items are deduplicated by stock hash. Integrity failures stop builds;
 K3/K4 risk failures remain visible while producing review artifacts. A pause or
 withdrawn target always stops the run. `force` only bypasses a recent held attempt.
 
+Detect downloads the boot image of every manual pin in `agnos/pins.json`
+whenever a kernel item remains, a replay included. The 20.5 and 20.7 releases
+were never uploaded, and the 19.8, 19.9, 20.1 and 20.2 releases were deleted on
+2026-12-09, so detect stops at that download (it has since the 20.5 pin was
+added on 2026-11-15).
+
 The only mode names are `off`, `dryrun`, `state`, `on`. This workflow clamps
 `state` and `on` to dryrun, and a historical replay forces dryrun even in `off`.
 Without a replay, `off` exits in detect. There is no canary or soak behavior.
@@ -88,9 +94,11 @@ SKIP; it does not claim a CI build occurred.
 - Publish restores no cache and executes no build output. It verifies bounded
   data and recomputes K5, patch evidence, config, SAE/RSNXE, layout, exact stock
   DTB order, signatures, sizes, padded on-device hashes, xz round trips, revert
-  checks and K12. Both manual boot images are downloaded and hash checked for
-  the on-device hash self-test. K10 produces proposed numbers only; historical
-  replay numbers are deliberately reused only in local/Actions artifacts.
+  checks and K12. Every manual pin's boot image is downloaded and hash checked
+  for the on-device hash self-test. The 20.5 and 20.7 releases were never
+  uploaded and the 19.8 to 20.2 releases were deleted on 2026-12-09, so this
+  download fails. K10 produces proposed numbers only; historical replay numbers
+  are deliberately reused only in local/Actions artifacts.
 - Publish extracts the **wrapped** Image with
   `kernel_equiv.split_kernel(wpa3.Image-dtb)[0]`. The raw `wpa3.Image` and
   `stock.Image` files start with `MZ` and are build diagnostics, not assembly

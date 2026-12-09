@@ -29,33 +29,33 @@ WPA3 boot tag missing; attempt 1/3 for hash-b
 WPA3 boot retry limit reached for hash-b
 WPA3 boot tag missing; attempt 1/3 for hash-c
 PASS: wpa3_boot_needed (tokens, counts 1/2/3, brake, hash reset, empty tag/hash)
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 WPA3 boot tag missing; attempt 1/3 for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 WPA3 boot tag missing; attempt 2/3 for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 WPA3 boot tag missing; attempt 3/3 for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/common/hardware/comma/agnos.stock.json
 WPA3 boot retry limit reached for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 WPA3 boot tag missing; attempt 1/3 for hash-a
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 PASS: wpa3_update_manifest (version mismatch, proven tag, attempts 1/2/3, stock fallback, malformed, missing stock)
-AGNOS update manifest: /Users/nagash/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
+AGNOS update manifest: ~/Github/OP_wpa3/wpa3-ci/.tmp/test-compose-4a2xjhgb/device/openpilot/system/hardware/comma/agnos.json
 PASS: native boot placeholders (no boot trigger or version retry counting)
 
 WPA3: reverted to stock wpa_supplicant after service failure

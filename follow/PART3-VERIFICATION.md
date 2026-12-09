@@ -1,6 +1,6 @@
 # Part 3 verification — 2026-10-02
 
-Worktree: `/Users/nagash/Github/OP_wpa3/wpa3-ci`, branch `wpa3-ci`.
+Worktree: `~/Github/OP_wpa3/wpa3-ci`, branch `wpa3-ci`.
 HEAD remains `2b22eb529399da1aa8cdbf1dc3d32b13f169602f`.
 No commit, push, workflow execution, or SSH connection to the Mac mini was made.
 
@@ -87,7 +87,7 @@ python3 scripts/wpa_classify.py --stock-sha b0f1c8ee9bb32153faed468c68390db4691b
 [Full classifier output](verification-part3/classify.txt):
 
 ```text
-WPA: HOLD: W1: gpgv: can't open '/Users/nagash/Github/OP_wpa3/wpa3-ci/.autofollow_1001/wpa/InRelease': No such file or directory
+WPA: HOLD: W1: gpgv: can't open '~/Github/OP_wpa3/wpa3-ci/.autofollow_1001/wpa/InRelease': No such file or directory
 gpgv: verify signatures failed: No such file or directory
 ```
 
@@ -121,7 +121,7 @@ all requested Part 3 shellcheck targets are clean.
    host and rerun the command; do not disable gpgv.
 2. **Native R0/R1, quilt/P2 against the full Ubuntu source, and T0–T3 runtime
    execution remain unverified.** The local Docker API denied access at
-   `unix:///Users/nagash/.colima/default/docker.sock`. No build was attempted
+   `unix://~/.colima/default/docker.sock`. No build was attempted
    through another mechanism. The user reserved Mac mini installation/testing
    for the orchestrator and prohibited SSH to it from this task.
 3. No public request, release, workflow run, result-repository push, keychain

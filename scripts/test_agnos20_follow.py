@@ -178,13 +178,13 @@ class TestAgnos20Follow(unittest.TestCase):
     cases = (
       (None, "PIN: FAIL: system image has not been probed\n"),
       ({"stock_modem_sha256": ..., "modem_service_sha256": ...},
-       f"PIN: FAIL: system {self.system_hash} was probed without the stock modem.py hash (probe v1): the APN-auth helper needs review\n"),
+       f"PIN: FAIL: system {self.system_hash} was probed without the stock modem.py hash (probe v1): the pinned modem block (helper or override) needs review\n"),
       ({"stock_modem_sha256": other},
-       "PIN: FAIL: stock /usr/comma/modem.py changed since the base pin: the APN-auth helper needs review\n"),
+       "PIN: FAIL: stock /usr/comma/modem.py changed since the base pin: the pinned modem block (helper or override) needs review\n"),
       ({"modem_service_sha256": other},
-       "PIN: FAIL: stock modem.service changed since the base pin: the APN-auth helper needs review\n"),
+       "PIN: FAIL: stock modem.service changed since the base pin: the pinned modem block (helper or override) needs review\n"),
       ({"stock_modem_sha256": None, "modem_service_sha256": other},
-       "PIN: FAIL: stock /usr/comma/modem.py and modem.service changed since the base pin: the APN-auth helper needs review\n"),
+       "PIN: FAIL: stock /usr/comma/modem.py and modem.service changed since the base pin: the pinned modem block (helper or override) needs review\n"),
     )
     for changes, expected in cases:
       for mode in fs.MODES if changes is not None else ("off", "dryrun"):

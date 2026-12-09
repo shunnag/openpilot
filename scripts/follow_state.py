@@ -426,17 +426,18 @@ def follow_exit(needed, mode, policy, status):
 
 
 def check_modem_probe(modem, system_hash, state):
-  """A derived pin keeps its base's APN-auth helper block only on a system whose probed stock modem.py and
-  modem.service are the ones that block was reviewed for. Anything else holds (fail closed)."""
+  """A derived pin keeps its base's modem block (the APN-auth helper, a modem.py override or "override": "none")
+  only on a system whose probed stock modem.py and modem.service are the ones that block was reviewed for.
+  Anything else holds (fail closed)."""
   probe = state['system_probe'].get(system_hash)
   if probe is None:
     raise FollowNeeded('probe', system_hash, 'system image has not been probed')
   require(all(key in probe for key in PROBE_MODEM_KEYS),
-          f'system {system_hash} was probed without the stock modem.py hash (probe v1): the APN-auth helper needs review')
+          f'system {system_hash} was probed without the stock modem.py hash (probe v1): the pinned modem block (helper or override) needs review')
   changed = [name for name, key, pinned in (('/usr/comma/modem.py', 'stock_modem_sha256', 'stock_sha256'),
                                             ('modem.service', 'modem_service_sha256', 'service_sha256'))
              if probe[key] != modem[pinned]]
-  require(not changed, f'stock {" and ".join(changed)} changed since the base pin: the APN-auth helper needs review')
+  require(not changed, f'stock {" and ".join(changed)} changed since the base pin: the pinned modem block (helper or override) needs review')
 
 
 def supplicant_entry(digest, entry):

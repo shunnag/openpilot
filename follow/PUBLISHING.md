@@ -228,14 +228,14 @@ an already-present unbundled APN UI.
 The real `20.1` entry in `agnos/pins.json` uses `agnos-20.1-wpa3.4` / `wpa3.sae=4`,
 boot `cc3ce53477e58056309a0cab1ddcbd052ba69f9d8eb38e131a375db2c8cb9744`
 and the draft's stock provenance. Tag 4 is seeded in allocated_tags and the
-`7300706856…` system has the supplied supplicant probe. The release asset is not
-yet available: offline checks use `--skip-download`; production URL/download
-checks are unchanged and must pass before publication.
+`7300706856…` system has the supplied supplicant probe. The `agnos-20.1-wpa3.4`
+boot asset was published on 2026-10-23. Offline checks use `--skip-download`;
+production URL/download checks are unchanged and must pass before publication.
 The real `20.2` entry uses `agnos-20.2-wpa3.5` / `wpa3.sae=5`,
 boot `8781946a19efae45a007c7de683f59a9964f57d603cf75a0fa4339a80090359e`
 and stock system `8faed425…`, with its supplied supplicant probe and tag 5 seeded in allocated_tags.
 AGNOS 20.2's kernel only drops 3 latency tracers (comma #148).
-The 20.2 release asset is not yet uploaded; the same offline and production checks apply.
+The `agnos-20.2-wpa3.5` boot asset was published on 2026-11-02; the same offline and production checks apply.
 The `20.5` entry uses `agnos-20.5-wpa3.6` / `wpa3.sae=6`,
 boot `1e06f202cb8fb12c20017660476978ed1b75aa8b74b5bcb384e645093c24bfc3` (built on comma's kernel `d3b4243e2`),
 stock boot `b457040d…` and stock system `193e949c…`, with its supplicant probe and tag 6 in allocated_tags.
@@ -258,7 +258,7 @@ built on the device from comma's master.
 Not tested: `updated.py` or a Wi-Fi download, APN authentication (CHAP/PAP),
 the eSIM screen and the AT-lock wait, driving, and the comma 3X.
 `device_tested` has the `agnos-20.6-wpa3.7` entry (2026-11-15, `mici`).
-A 20.6 tree holds at G4 until the `agnos-20.6-wpa3.7` release has the boot asset.
+The `agnos-20.6-wpa3.7` boot asset was published on 2026-11-15.
 Trees that still set AGNOS 20.5 keep resolving to the unchanged `20.5` pin; only AGNOS 20.6 trees resolve to `20.6`.
 AGNOS 20 (`51d33446…`) was withdrawn upstream because it had no display.
 For a new AGNOS version, the first kernel-equivalent base must have reviewed the upstream `agnos.py` blob
@@ -311,8 +311,7 @@ not seen in the readings of the two later boots; the display worked on every boo
 Not tested: `updated.py`, a Wi-Fi download or the release URL, a SIM that requires
 CHAP/PAP, WPA2-PSK on a mixed AP, driving, the comma 3X, AGNOS 20.7 and its helper, and long runs.
 `device_tested` has the `agnos-20.8-wpa3.8` entry (2026-12-07, `mici`).
-The fork published the `agnos-20.8-wpa3.8` boot asset on 2026-12-07.
-Since then it has published 20.8 trees on `nightly`, `nightly-chestnut` and `release-*-staging`.
+The fork published the `agnos-20.8-wpa3.8` boot asset on 2026-12-07, so 20.8 trees pass G4.
 The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
 created, so those trees hold at G4 until comma moves them to 20.8.
 For a later version with the same stock kernel, `pins.py` checks the 20.8 base first. It carries the override forward

@@ -107,8 +107,11 @@ The 20.6 pin lists `124f74efdc465fbd8d2a3a72fe4868ffb7d354e1` from openpilot
 and calls `sys.exit` instead of `exit`. The arguments, the exit codes 0 and 1
 of `--verify`, the progress lines on stdout and the functions `updated.py`
 imports stay the same; log lines on stderr now name `agnos` instead of `root`.
-comma's release-*-staging (`52b2b6265`) still has the old blob, so the pin
-accepts both.
+comma's `release-*-staging` at `52b2b6265` still had the old blob, so the 20.6
+pin accepts both. Since the 0.11.3 respin (`fedbadc50`, 2026-12-10 JST), comma's
+release trees, including openpilot 1.0 (`4cbaf87`), have carried `124f74ef…`.
+It matches the 20.8 pin's `derived_from.agnos_py_blob`, so G3's blob check
+passes without the reviewed list.
 
 openpilot #39485 (2026-11-28) removed the device permission lines (`chgrp` and
 `chmod` of the GPU and `/dev/snd` nodes) from `agnos_init`, so no launcher
@@ -202,19 +205,25 @@ APN patches, composed bytes and input identities are preserved. The legacy
 AGNOS 20 selections also use frozen composer digests (see [UI patch forms](#ui-patch-forms)). With `--apn auto`, AGNOS >= 20 uses
 `apn-auth-nightly-agnos20.patch` or `apn-auth-release-agnos20.patch`. These retain
 the v0113 APN store, UI, diagnostics and translations, without the deleted
-openpilot modem path. comma's 0.11.3 release (2026-11-20, `52b2b6265`) ends
-`app_ja.po` with four Experimental mode entries (toggles.py); its trees take
+openpilot modem path. In comma's 0.11.3 release (2026-11-20, `52b2b6265`),
+`app_ja.po` ended with four Experimental mode entries (toggles.py). Its trees took
 `apn-auth-release-agnos20-nb-expmode.patch`, which is
 `apn-auth-release-agnos20-nb.patch` with only the `app_ja.po` blob index, hunk
 header and three context lines changed (the 51 added lines are the same). The
 fork's entries then follow upstream's last entry after one blank line, not two.
+comma dropped the four Experimental mode entries in the 0.11.3 respin
+(`fedbadc50`, 2026-12-10 JST).
+In release-staging trees from that build onward, including openpilot 1.0
+(`4cbaf87`), `app_ja.po` ends at `✓ SUBSCRIBED` and
+`apn-auth-release-agnos20-nb.patch` applies again.
 `publish_branch.sh` explicitly passes `--apn-family nightly` for `nightly` and
 `nightly-chestnut`, and `--apn-family release` for `release-*-staging`, to gates,
 inputs-only and compose. Local master tests default to nightly. Exactly one
 patch in the chosen family must apply; zero or multiple matches hold at G5.
-Both families carry `prebuilt`, so it is not used for selection. A release-staging
-tree on the 0.11.2 UI holds at G5 until a matching release form exists; this is
-an accepted hold. The old release v0113 candidate is superseded for AGNOS >= 20.
+Both families carry `prebuilt`, so it is not used for selection. Release-staging
+trees with the 0.11.2 UI were held at G5 because no release patch matched.
+This was an accepted hold. No current comma release tree uses that UI.
+The old release v0113 candidate is superseded for AGNOS >= 20.
 
 After the selected launcher patch, compose applies the separate
 `launcher-modem-agnos20.patch` and copies the stdlib-only modem override to

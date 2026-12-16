@@ -10,9 +10,14 @@ chosen family must apply. The registered `apn-auth-nightly-agnos20-nb.patch` and
 `apn-auth-release-agnos20-nb.patch` forms support raylib_nb trees after #39193;
 the original forms retain pyray input identity. The registered
 `apn-auth-release-agnos20-nb-expmode.patch` is the release raylib_nb form for
-comma's 0.11.3 release (2026-11-20), whose `app_ja.po` ends with four
-Experimental mode entries. A release-staging tree using a 0.11.2 UI will
-HOLD at G5 until a matching release form exists; that hold is accepted.
+trees whose `app_ja.po` ends with the four Experimental mode entries from
+comma's 0.11.3 release (2026-11-20, `52b2b6265`). comma dropped those entries
+in the 0.11.3 respin (`fedbadc50`, 2026-12-10 JST). In release-staging trees
+from that build onward, including openpilot 1.0 (`4cbaf87`), `app_ja.po` ends
+at `✓ SUBSCRIBED` and `apn-auth-release-agnos20-nb.patch` applies again.
+Release-staging trees with the 0.11.2 UI were held at G5 because no release
+patch matched. This was an accepted hold. No current comma release tree
+uses that UI.
 AGNOS < 20 retains its old registry, input hash and tree. The evidence and
 proposals below describe the historical preparation for the older registry;
 this candidate remains unregistered. The newest real pin is `20.6` /

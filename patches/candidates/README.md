@@ -20,7 +20,10 @@ patch matched. This was an accepted hold. No current comma release tree
 uses that UI.
 AGNOS < 20 retains its old registry, input hash and tree. The evidence and
 proposals below describe the historical preparation for the older registry;
-this candidate remains unregistered. The newest real pin is `20.6` /
+this candidate remains unregistered. All four fork branches and their
+`-lastgood` branches use AGNOS 20.8 (`agnos-20.8-wpa3.8` / `wpa3.sae=8`).
+On 20.8 the fork ships the 20.6 `modem.py` override with APN authentication.
+The older `20.6` pin uses
 `agnos-20.6-wpa3.7` / `wpa3.sae=7`, with stock boot `2388598c…` and system
 `ec939431…`; its image was device-tested on one comma four on 2026-11-15, on a
 tree composed from comma's `nightly-chestnut` with

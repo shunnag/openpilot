@@ -290,9 +290,10 @@ stock boot `fcf2f84d…` and stock system `9ddbd5e1…` (`/BUILD` agnos-builder 
 with its v2 system probe and tag 8 in allocated_tags.
 The 20.7 pin records the new XBL (`f289f018…`) and ABL (`c8270604…`). Its `xbl_config`, `aop` and `devcfg` hashes match 20.6.
 Its `agnos_py_blob` is `124f74ef…`, the blob the 20.6 pin lists as reviewed.
-A 20.7 tree holds at G4 until the `agnos-20.7-wpa3.8` release has the boot asset.
-It is NOT device-tested, so `device_tested` has no `agnos-20.7-wpa3.8` entry.
-Its `modem` object ships the APN-auth helper ([below](#agnos-207-apn-auth-helper)).
+The fork has never published a 20.7 tree and will not create the `agnos-20.7-wpa3.8` release.
+If comma puts a branch back on 20.7, it holds at G4.
+The 20.7 pin is NOT device-tested, so `device_tested` has no `agnos-20.7-wpa3.8` entry.
+Its `modem` object selects the APN-auth helper ([below](#agnos-207-apn-auth-helper)).
 The first 20.7 build (stock boot `7f0efff9…`, system `c41b3d24…`) was replaced by the respin and is kept only as
 the test fixture `scripts/fixtures/pin-20.7-first-build.json`, which freezes its `{"override": "none"}` identity.
 The `20.8` entry (openpilot #39580, agnos-builder #777 "revert the 20.7 modem.py changes") uses `agnos-20.8-wpa3.8` /
@@ -327,8 +328,13 @@ Not tested: `updated.py`, a Wi-Fi download or the release URL, a SIM that requir
 CHAP/PAP, WPA2-PSK on a mixed AP, driving, the comma 3X, AGNOS 20.7 and its helper, and long runs.
 `device_tested` has the `agnos-20.8-wpa3.8` entry (2026-12-07, `mici`).
 The fork published the `agnos-20.8-wpa3.8` boot asset on 2026-12-07, so 20.8 trees pass G4.
-The `20.7` pin and its helper stay for trees that still set AGNOS 20.7; the `agnos-20.7-wpa3.8` release is not
-created, so those trees hold at G4 until comma moves them to 20.8.
+comma moved every branch the fork follows from AGNOS 20.6 or 20.7 to 20.8.
+After comma moved its `nightly-chestnut` to 20.8, the fork's `nightly-chestnut` moved to 20.8
+in the run that started at 20:07 JST on 2026-12-16.
+All four fork branches and their `-lastgood` branches now use `agnos-20.8-wpa3.8` (`wpa3.sae=8`).
+No fork branch uses `agnos-20.6-wpa3.7` now. The fork keeps that release and the `20.6` pin
+in case a comma branch goes back to 20.6, as comma's `nightly-chestnut` did in early December 2026.
+The `20.7` pin and its helper stay in case comma puts a branch back on 20.7.
 For a later version with the same stock kernel, `pins.py` checks the 20.8 base first. It carries the override forward
 only if the new system's probe matches both stock file hashes. The modem launcher also checks both files on the device.
 

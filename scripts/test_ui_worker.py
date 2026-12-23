@@ -66,10 +66,10 @@ class TestUiWorkerPatch(UiWorkerHelpers, unittest.TestCase):
   assert_patch_hold = compose_fixture.TestCompose.assert_patch_hold
 
   def test_worker_patch_carries_the_same_wifi_manager_changes(self):
-    self.assertEqual(compose.UI_PATCHES, (compose.UI_PATCH, compose.UI_WORKER_PATCH))
-    old, new = (p.read_bytes() for p in compose.UI_PATCHES)
-    self.assertEqual(patch_paths(old), compose.UI_ALLOWED)
-    self.assertEqual(patch_paths(new), compose.UI_ALLOWED)
+    self.assertEqual(compose.UI_PATCHES[:2], (compose.UI_PATCH, compose.UI_WORKER_PATCH))
+    old, new = (p.read_bytes() for p in compose.UI_PATCHES[:2])
+    self.assertEqual(patch_paths(old), {NETWORKMANAGER, WIFI, SECURITY_TEST})
+    self.assertEqual(patch_paths(new), {NETWORKMANAGER, WIFI, SECURITY_TEST})
     for path in (WIFI, NETWORKMANAGER):
       self.assertEqual(plus_minus(old, path), plus_minus(new, path), path)
     # The test only swaps the patched threading.Thread for a synchronous run of the shared request queue.

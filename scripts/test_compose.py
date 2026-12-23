@@ -42,6 +42,8 @@ DEVICE_PERMISSIONS = (b"  # TODO: do this without udev in AGNOS\n  # udev does t
                       b"  sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0\n  sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0\n"
                       + SND_PERMISSIONS + b"\n")
 WORKER_DIFF = ROOT / "scripts/fixtures/openpilot-39339-wifi_manager.diff"
+# Allowed UI paths that only the networkd form (openpilot #39719) changes; NetworkManager trees leave them alone.
+NETWORKD_ONLY = {compose.NETWORKD_PATH, "openpilot/system/tests/test_networkd_wpa3.py"}
 class TestCompose(unittest.TestCase):
   @classmethod
   def setUpClass(cls):
@@ -684,7 +686,7 @@ class TestCompose(unittest.TestCase):
 
   def test_only_allowed_paths_change_and_no_lfs(self):
     changed = set(compose.git(self.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", self.upstream, self.commit).decode().splitlines())
-    self.assertEqual(changed, compose.ALLOWED | {".github/workflows/upstream.yml"})
+    self.assertEqual(changed, compose.ALLOWED - NETWORKD_ONLY | {".github/workflows/upstream.yml"})
     self.assertEqual(compose.git(self.repo, "ls-tree", "-r", self.commit, "--", ".github/workflows"), b"")
     self.assertFalse((self.repo / "lfs").exists())
     self.assertFalse((self.repo / "index").exists())
@@ -1085,7 +1087,7 @@ class TestCompose(unittest.TestCase):
     message = compose.git(self.repo, "show", "-s", "--format=%B", commit).decode()
     self.assertIn(f"WPA3-AGNOS: {self.pin['release_tag']}\nWPA3-Pin: derived 19.9 from 19.8\n", message)
     changed = set(compose.git(self.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", upstream, commit).decode().splitlines())
-    self.assertEqual(changed, compose.ALLOWED | {".github/workflows/upstream.yml"})
+    self.assertEqual(changed, compose.ALLOWED - NETWORKD_ONLY | {".github/workflows/upstream.yml"})
     entries = json.loads(compose.blob(self.repo, commit, compose.MANIFEST))
     self.assertEqual(next(entry for entry in entries if entry["name"] == "boot"), self.pin["boot"])
     self.assertEqual(next(entry for entry in entries if entry["name"] == "system")["hash_raw"], "9" * 64)
@@ -1112,7 +1114,7 @@ class TestCompose(unittest.TestCase):
     commit, inputs = result.splitlines()
     self.assertEqual(inputs, self.cli("compose.py", upstream, "--inputs-only", pin_file=pin_file).stdout.strip())
     changed = set(compose.git(self.repo, "diff-tree", "--no-commit-id", "-r", "--name-only", upstream, commit).decode().splitlines())
-    self.assertEqual(changed, compose.NATIVE_ALLOWED | {".github/workflows/upstream.yml"})
+    self.assertEqual(changed, compose.NATIVE_ALLOWED - NETWORKD_ONLY | {".github/workflows/upstream.yml"})
     self.assertEqual(compose.git(self.repo, "ls-tree", "-r", commit, "--", ".github/workflows"), b"")
     self.assertEqual(compose.git(self.repo, "ls-tree", commit, "--", compose.STOCK_MANIFEST), b"")
     self.assert_supplicant_files(commit)

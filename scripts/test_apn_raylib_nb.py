@@ -183,8 +183,11 @@ class TestApnRaylibNb(unittest.TestCase):
         off = compose.inputs_hash(base, none, launcher)
         with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
           self.assertEqual(compose.inputs_hash(base, none, launcher), off)
-    # The APN-auth helper selection hashes the composer live: no helper tree is published yet. The first later commit
-    # that edits compose.py must freeze this commit's digest for it (HELPER_COMPOSE_SHA256), and then this turns False.
+    # The APN-auth helper selection hashed the composer live until the networkd form's compose.py change froze
+    # f3267bea8's digest for it (HELPER_COMPOSE_SHA256).
+    # git show f3267bea8:scripts/compose.py | shasum -a 256
+    self.assertEqual(compose.HELPER_COMPOSE_SHA256, "d39f5c11d6b4d96283a1aa6cd6ffbf4773b121e98c9274d86ae3c624e249a118")
+    self.assertNotEqual(compose.HELPER_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
     helper = deepcopy(resolved)
     helper["version"] = "20.7"
     helper["pin"]["modem"] = fixture.helper_pin()
@@ -196,14 +199,14 @@ class TestApnRaylibNb(unittest.TestCase):
           before = compose.inputs_hash(nb_noperm, helper, launcher, apn="auto", apn_patch=apn_patch, apn_family=family)
           with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
             after = compose.inputs_hash(nb_noperm, helper, launcher, apn="auto", apn_patch=apn_patch, apn_family=family)
-          self.assertNotEqual(before, after)
+          self.assertEqual(before, after)
           # --apn off with the same pin keeps its frozen digest.
           off = compose.inputs_hash(nb_noperm, helper, launcher, apn_family=family)
           with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
             self.assertEqual(compose.inputs_hash(nb_noperm, helper, launcher, apn_family=family), off)
 
   def test_helper_pin_inputs_are_recorded(self):
-    # Use the first 20.7 build's fixed boot values with the current helper pin, patches and live composer.
+    # Use the first 20.7 build's fixed boot values with the current helper pin, patches and frozen composer.
     pin = json.loads((compose.ROOT / "scripts/fixtures/pin-20.7-first-build.json").read_text())
     pin["modem"] = fixture.helper_pin()
     resolved = {"mode": "pinned", "version": "20.7", "pin": pin}

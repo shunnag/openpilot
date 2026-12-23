@@ -96,8 +96,8 @@ def run_gates(repo, upstream, pin_file, skip_download=False, published=None, fol
       print(f"G5: OK: UI patch {ui_patch.name} {'applies cleanly' if ui_result == 'applied' else ui_result}", flush=True)
       if tether == "apply":
         tether_patch = select_tether_patch(repo, env)
-        apply_tether(repo, env)
-        print(f"G5: OK: tethering patch {tether_patch.name} applies cleanly", flush=True)
+        tether_result = apply_tether(repo, env)
+        print(f"G5: OK: tethering patch {tether_patch.name + ' applies cleanly' if tether_patch else tether_result}", flush=True)
       left_out = apn_ui_left_out(resolved, apn)
       if left_out:
         print(f"G5: SKIP: APN-auth UI left out: AGNOS {version} pins no modem override", flush=True)

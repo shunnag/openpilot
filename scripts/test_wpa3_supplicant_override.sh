@@ -178,6 +178,20 @@ for count in 1 2 3 4; do
     [ "$(hash "$WPA3_SUPPLICANT_SYS")" = "$bin_hash" ] || fail "one-off failure disabled the override"
   fi
 done
+# networkd (openpilot #39719) records its own fallback as "<hash> networkd"; those count the same way.
+for count in 2 3; do
+  reset_case
+  for ((i=0; i<count; i++)); do
+    printf '%s networkd\n' "$bin_hash" >> "$WPA3_SUPPLICANT_FAILED"
+  done
+  run_override
+  if [ "$count" -ge 3 ]; then
+    no_change
+    log_has 'failed to start or failed three times'
+  else
+    [ "$(hash "$WPA3_SUPPLICANT_SYS")" = "$bin_hash" ] || fail "two networkd fallbacks disabled the override"
+  fi
+done
 
 reset_case
 # Only complete records for the exact hash count (old hash-only markers expire).

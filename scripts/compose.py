@@ -29,10 +29,22 @@ LAUNCHER_PATCHES = (
 UI_PATCH = ROOT / "patches/ui-wpa3.patch"
 # The same WifiManager changes on #39339's shared request worker thread.
 UI_WORKER_PATCH = ROOT / "patches/ui-wpa3-worker.patch"
-UI_PATCHES = (UI_PATCH, UI_WORKER_PATCH)
+# WPA3 for #39719's networkd, which replaced NetworkManager: WifiManager's security types and networkd's SAE networks.
+UI_NETWORKD_PATCH = ROOT / "patches/ui-wpa3-networkd.patch"
+UI_PATCHES = (UI_PATCH, UI_WORKER_PATCH, UI_NETWORKD_PATCH)
 TETHER_PATCH = ROOT / "patches/tethering-nat.patch"
 # The same NAT rule changes for #39339's set_tethering_active (shared request worker, threading.Timer).
 TETHER_WORKER_PATCH = ROOT / "patches/tethering-nat-worker.patch"
+# The tethering forms replace NetworkManager's shared-mode NAT. #39719's networkd adds the rule itself with plain iptables,
+# which AGNOS >= 20 points at iptables-legacy (agnos-builder #639). These are its reviewed lines; a tree with them takes no form.
+NETWORKD_PATH = "openpilot/system/networkd.py"
+NETWORKD_NAT_LINES = (
+  'HOTSPOT_IP = "192.168.43.1"',
+  '  ("nat", ["POSTROUTING", "-s", f"{HOTSPOT_IP}/24", "!", "-d", f"{HOTSPOT_IP}/24", "-j", "MASQUERADE"]),',
+  '  if not all(run("iptables", "-t", table, "-A", *rule) for table, rule in HOTSPOT_RULES):',
+)
+TETHER_NETWORKD = "networkd"
+TETHER_NETWORKD_RESULT = "not needed (networkd adds the NAT rule)"
 APN_PATCHES = (
   ROOT / "patches/apn-auth-release.patch", ROOT / "patches/apn-auth-nightly.patch",
   ROOT / "patches/apn-auth-nightly-v0113.patch",
@@ -67,6 +79,8 @@ EXPMODE_COMPOSE_SHA256 = "a5816cef91e10b0f42875c0fe9ee96c7956c630fa7770f39845c0c
 NOPERM_COMPOSE_SHA256 = "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421acbcdf449c"
 # Preserve 0c6660e4f's no-modem-override identity when adding pin review metadata.
 MODEM_NONE_COMPOSE_SHA256 = "ea45c17d0d115d6d38e5947c589ba89105ed996640e8ab7455a5478a18562980"
+# Preserve f3267bea8's identity for the APN-auth helper selection (AGNOS 20.7), hashed live until this composer change.
+HELPER_COMPOSE_SHA256 = "d39f5c11d6b4d96283a1aa6cd6ffbf4773b121e98c9274d86ae3c624e249a118"
 # An AGNOS >= 20 pin may record that it ships no modem override: stock modem.py runs, the APN-auth UI is left out,
 # and the modem launcher only reports "inactive unpinned". The hashes record the stock files this was decided for.
 MODEM_NONE_KEYS = frozenset({"override", "stock_sha256", "service_sha256"})
@@ -108,6 +122,8 @@ UI_ALLOWED = {
   "openpilot/system/ui/lib/networkmanager.py",
   "openpilot/system/ui/lib/wifi_manager.py",
   "openpilot/system/ui/lib/tests/test_security_type.py",
+  NETWORKD_PATH,
+  "openpilot/system/tests/test_networkd_wpa3.py",
 }
 SUPPLICANT_FILES = {
   "wpa3/wpa_supplicant": ("path", "100755"),
@@ -679,7 +695,8 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
       compose_sha256 = RAYLIB_NB_COMPOSE_SHA256
       if launcher_patch.name == "launcher-wpa3-snd.patch":
         compose_sha256 = SND_COMPOSE_SHA256
-  if ui_patch.name != "ui-wpa3.patch" or (tether == "apply" and tether_patch.name != "tethering-nat.patch"):
+  no_tether_form = tether == "apply" and tether_patch == TETHER_NETWORKD
+  if ui_patch.name != "ui-wpa3.patch" or (tether == "apply" and not no_tether_form and tether_patch.name != "tethering-nat.patch"):
     compose_sha256 = WORKER_COMPOSE_SHA256
   if apn == "auto" and apn_patch is not None and apn_patch.name == APN_RELEASE_EXPMODE_PATCH.name:
     compose_sha256 = EXPMODE_COMPOSE_SHA256
@@ -688,7 +705,9 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   if left_out:
     compose_sha256 = MODEM_NONE_COMPOSE_SHA256
   if helper:
-    # No helper tree is published yet: hash this composer live; freeze it before the next compose.py change.
+    compose_sha256 = HELPER_COMPOSE_SHA256
+  if ui_patch.name == UI_NETWORKD_PATCH.name:
+    # No networkd tree is published yet: hash this composer live; freeze it before the next compose.py change.
     compose_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
   inputs = {
     "upstream": upstream,
@@ -696,7 +715,10 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
     "pin": identity_pin(resolved),
     "compose.py": compose_sha256,
   }
-  if tether == "apply":
+  if no_tether_form:
+    # No form: the upstream commit fixes networkd.py, whose NAT lines were checked.
+    inputs.update(tether=tether, tether_patch=TETHER_NETWORKD)
+  elif tether == "apply":
     inputs.update(tether=tether, tether_patch=hashlib.sha256(tether_patch.read_bytes()).hexdigest())
     if tether_patch.name != "tethering-nat.patch":
       # Only later forms name themselves; tethering-nat.patch keeps its original two keys.
@@ -806,8 +828,20 @@ class NoTetherPatchApplies(subprocess.CalledProcessError):
     super().__init__(1, ["git", "apply", "--check"], stderr=f"no tethering patch applies: {'; '.join(diagnostics)}".encode())
 
 
+def networkd_nat(repo, env):
+  # True for a networkd tree whose hotspot NAT is the reviewed one. Any other networkd tree needs a human.
+  tree = git(repo, "write-tree", env=env).decode().strip()
+  if not git(repo, "ls-tree", tree, "--", NETWORKD_PATH):
+    return False
+  lines = blob(repo, tree, NETWORKD_PATH).decode().splitlines()
+  if not all(line in lines for line in NETWORKD_NAT_LINES) or not agnos20(launch_values(blob(repo, tree, "launch_env.sh"))[0]):
+    raise ValueError(f"{NETWORKD_PATH} hotspot NAT is not the reviewed plain iptables on AGNOS >= 20; human review required")
+  return True
+
+
 def select_tether_patch(repo, env):
   # Looked up at call time, so a substituted TETHER_PATCH is the form that is checked and hashed.
+  # None: networkd adds the NAT rule itself, so no form is needed.
   found, already_upstream, diagnostics = [], [], []
   for patch in (TETHER_PATCH, TETHER_WORKER_PATCH):
     try:
@@ -829,6 +863,10 @@ def select_tether_patch(repo, env):
     raise ValueError(f"tethering patch already upstream; human review required: {'; '.join(diagnostics)}")
   if len(found) > 1:
     raise ValueError(f"more than one tethering patch applies: {'; '.join(diagnostics)}")
+  if networkd_nat(repo, env):
+    if found:
+      raise ValueError(f"tethering patch applies to a networkd tree; human review required: {'; '.join(diagnostics)}")
+    return None
   if not found:
     raise NoTetherPatchApplies(diagnostics)
   return found[0]
@@ -836,6 +874,8 @@ def select_tether_patch(repo, env):
 
 def apply_tether(repo, env, check=False):
   patch = select_tether_patch(repo, env)
+  if patch is None:
+    return TETHER_NETWORKD_RESULT
   if check:
     return "applies cleanly"
   git(repo, "apply", "--cached", "--whitespace=error", str(patch), env=env)
@@ -888,7 +928,7 @@ def compose_inputs(repo, upstream, resolved, tether="off", apn="off", apn_family
     with temporary_index(repo, upstream) as (env, _):
       apply_ui(repo, env)
       if tether == "apply":
-        tether_patch = select_tether_patch(repo, env)
+        tether_patch = select_tether_patch(repo, env) or TETHER_NETWORKD
         apply_tether(repo, env)
       left_out = apn_ui_left_out(resolved, apn)
       if apn == "auto" and not left_out:
@@ -1049,7 +1089,7 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
       git(repo, "update-index", "-z", "--index-info", data=removals, env=env)
     ui_patch = select_ui_patch(repo, env)[0]
     apply_ui(repo, env)
-    tether_patch = select_tether_patch(repo, env) if tether == "apply" else None
+    tether_patch = (select_tether_patch(repo, env) or TETHER_NETWORKD) if tether == "apply" else None
     tether_result = apply_tether(repo, env) if tether == "apply" else "off"
     apn_patch = None
     left_out = apn_ui_left_out(resolved, apn)

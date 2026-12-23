@@ -127,7 +127,7 @@ is frozen at 3b86d757b's `7b090469…` (`NOPERM_COMPOSE_SHA256`), so the publish
 
 ## UI patch forms
 
-`compose.py` registers two forms of the WPA3 UI change in `UI_PATCHES`:
+`compose.py` registers two NetworkManager forms of the WPA3 UI change in `UI_PATCHES`:
 `ui-wpa3.patch`, and `ui-wpa3-worker.patch` for trees with openpilot #39339
 (`057e21249f`), where WifiManager runs its requests on one shared worker thread.
 Both make the same `wifi_manager.py` and `networkmanager.py` changes (identical
@@ -146,6 +146,26 @@ override, the pin uses 0c6660e4f's `ea45c17d…`.
 The worker form was run on one comma four on 2026-11-15: the Wi-Fi settings listed networks
 and connected.
 
+A third form, `ui-wpa3-networkd.patch`, is registered last, for trees with openpilot #39719
+(`9d2c41b2f`), where comma's `networkd.py` replaced NetworkManager and `networkmanager.py` is gone.
+It changes `wifi_manager.py` (SAE-only scan results are WPA3 when `GET_CAPABILITY auth_alg` on
+`/run/wpa_supplicant/wlan0` lists SAE; only a real reply is cached, for 60 s), `networkd.py` and adds
+`openpilot/system/tests/test_networkd_wpa3.py`; these two are in `UI_ALLOWED`. networkd sets
+`key_mgmt SAE`, `ieee80211w 2` and the passphrase as a hex `sae_password` for a network that is
+SAE-only in the last scan, or saved with `key-mgmt=sae`; hidden and mixed WPA2/WPA3 networks keep
+upstream's WPA-PSK settings. New SAE networks are saved with `key-mgmt=sae`. An SAE confirm the
+access point refuses (`CTRL-EVENT-AUTH-REJECT … auth_type=3 auth_transaction=2`) is a wrong
+password; for a new network that never associated so are `reason=CONN_FAILED` and the 30 s
+timeout. When the launcher's bind of `/usr/sbin/wpa_supplicant` (found in `/proc/self/mountinfo`)
+fails in `wpa_supplicant -B` or the daemon dies three times within 60 s, networkd unmounts it
+lazily and goes on with the stock binary. Once the bind is gone and the stock binary has answered
+for 30 s, networkd appends `<sha256> networkd` to `/data/wpa3_supplicant_failed`; three such
+records stop the launcher's override. If Wi-Fi fails with the stock binary too before that (an
+outage, say), nothing is recorded and the bind stays off until the next boot. No networkd tree is
+published, so this form hashes `compose.py` live; the next commit that changes `compose.py` must
+freeze that digest first. The same change froze the APN-auth helper selection at f3267bea8's
+`d39f5c11…` (`HELPER_COMPOSE_SHA256`).
+
 ## Tethering patch forms
 
 With `--tether apply`, `compose.py` picks the tethering form the same way:
@@ -158,6 +178,15 @@ form). `tethering-nat.patch` trees keep exactly these two keys and their frozen
 composer digest, so their commits and WPA3-Inputs are unchanged. The worker form
 adds `tether_patch_name` and keeps fe9cfa498's composer digest (`e65e8bed…`). The commit trailer
 stays `WPA3-Tethering-Patch: applied`, and G5 prints the chosen form's name.
+
+A networkd tree (openpilot #39719) takes no tethering form: networkd adds the MASQUERADE rule
+itself with plain `iptables`, which AGNOS >= 20 points at `iptables-legacy` (agnos-builder #639,
+`Dockerfile.agnos`). `select_tether_patch` returns no form only when `openpilot/system/networkd.py`
+has the reviewed lines in `NETWORKD_NAT_LINES` and `launch_env.sh` sets AGNOS >= 20. A networkd tree
+without those lines, on an older AGNOS, or with a tethering form that also applies, holds at G5.
+WPA3-Inputs then records `"tether": "apply", "tether_patch": "networkd"`, G5 prints
+`tethering patch not needed (networkd adds the NAT rule)`, the trailer is
+`WPA3-Tethering-Patch: not needed (networkd adds the NAT rule)`, and `TETHER_ALLOWED` is not added.
 
 #39339 runs `set_tethering_active` on WifiManager's one request thread. It also
 replaced the `time.sleep(5)` before `sysctl net.ipv4.ip_forward=0` with
@@ -475,10 +504,10 @@ This applies to the helper, a file override and `"override": "none"`. An unprobe
 and requests a `probe` in `state` and `on`. A missing or mismatched hash holds publication for review in every mode. The probe
 values are not in `WPA3-Inputs`, so no published identity changes.
 
-Identity: no published tree uses a helper pin, so `inputs_hash` hashes `compose.py` live for this selection and adds
-`launcher-apn-helper-agnos20.patch`'s SHA-256; the helper's bytes enter through `pin.modem.sha256`. The first
-later commit that edits `compose.py` must first add `HELPER_COMPOSE_SHA256` = `git show <helper commit>:scripts/compose.py
-| shasum -a 256` and use it for this selection. Every existing selection keeps its frozen digest.
+Identity: `inputs_hash` uses `HELPER_COMPOSE_SHA256` = `git show f3267bea8:scripts/compose.py | shasum -a 256`
+(`d39f5c11…`, frozen when the networkd form changed `compose.py`) for this selection and adds
+`launcher-apn-helper-agnos20.patch`'s SHA-256; the helper's bytes enter through `pin.modem.sha256`. Every existing
+selection keeps its frozen digest.
 
 At launch, `wpa3_apn_helper` (after `wpa3_supplicant_override`) writes one state to `/run/wpa3_apn_helper_state`:
 `active <sha9> stock-reviewed|stock-unreviewed`, or `inactive` with `unpinned`, `disabled`

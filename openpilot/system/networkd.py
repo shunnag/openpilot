@@ -54,6 +54,14 @@ HOTSPOT_RULES = [  # (table, rule). Phones can connect out with their own addres
   ("filter", ["FORWARD", "-i", IFACE, "!", "-s", f"{HOTSPOT_IP}/24", "-j", "DROP"]),
 ]
 
+# The WPA3 fork's launcher binds its wpa_supplicant over the stock one. If ours fails this often, it goes back to stock
+SUPPLICANT = "/usr/sbin/wpa_supplicant"
+SUPPLICANT_FAILED = "/data/wpa3_supplicant_failed"  # "<sha256> <why>" lines. The launcher binds that one no more after three
+SUPPLICANT_FAILURES = 3
+SUPPLICANT_FAILURE_WINDOW = 60
+SUPPLICANT_UP = 30  # then the stock one has to answer this long before ours is recorded. If it fails too, it's Wi-Fi itself
+MOUNTINFO = "/proc/self/mountinfo"
+
 SO_ATTACH_FILTER = 26
 DISCOVER, OFFER, REQUEST, ACK, NAK = 1, 2, 3, 5, 6
 
@@ -172,13 +180,13 @@ def is_hotspot(cp: configparser.ConfigParser) -> bool:
   return cp.get("wifi", "mode", fallback="") == "ap"
 
 
-def new_keyfile(ssid: str, password: str, hidden: bool = False, hotspot: bool = False) -> configparser.ConfigParser:
+def new_keyfile(ssid: str, password: str, hidden: bool = False, hotspot: bool = False, sae: bool = False) -> configparser.ConfigParser:
   cp = configparser.ConfigParser(interpolation=None)
   cp["connection"] = {"id": "Hotspot" if hotspot else f"openpilot connection {quote(ssid)}", "uuid": str(uuid.uuid4()), "type": "wifi",
                       "autoconnect": str(not hotspot).lower(), "autoconnect-retries": "0"}
   cp["wifi"] = {"ssid": "".join(f"{b};" for b in ssid.encode()), "mode": "ap" if hotspot else "infrastructure", "hidden": str(hidden).lower()}
   if password:
-    cp["wifi-security"] = {"key-mgmt": "wpa-psk", "psk": password.replace("\\", "\\\\").replace(" ", "\\s")}
+    cp["wifi-security"] = {"key-mgmt": "sae" if sae else "wpa-psk", "psk": password.replace("\\", "\\\\").replace(" ", "\\s")}
   if hotspot:
     cp["wifi"]["band"] = "bg"
     cp["wifi-security"].update({"group": "ccmp;", "pairwise": "ccmp;", "proto": "rsn;"})
@@ -186,6 +194,11 @@ def new_keyfile(ssid: str, password: str, hidden: bool = False, hotspot: bool = 
   cp["ipv4"] = {"method": "shared", "address1": f"{HOTSPOT_IP}/24", "never-default": "true"} if hotspot else {"method": "auto", "dns-priority": "600"}
   cp["ipv6"] = {"method": "ignore"}
   return cp
+
+
+def is_sae(cp: configparser.ConfigParser) -> bool:
+  """Saved as WPA3-Personal, by the WPA3 fork's NetworkManager or by us"""
+  return cp.get("wifi-security", "key-mgmt", fallback="") == "sae"
 
 
 def get_password(cp: configparser.ConfigParser) -> str:
@@ -213,10 +226,23 @@ def write_keyfile(cp: configparser.ConfigParser, path: str, used: int | None = N
   os.close(fd)
 
 
-def client_settings(ssid: str, password: str, hidden: bool) -> dict[str, str]:
+def client_settings(ssid: str, password: str, hidden: bool, sae: bool = False) -> dict[str, str]:
   """A network for wpa_supplicant"""
   security = {"key_mgmt": "WPA-PSK WPA-PSK-SHA256", "ieee80211w": "1", "psk": wpa_psk(ssid, password)} if password else {"key_mgmt": "NONE"}
+  if sae and password:
+    # WPA3-Personal: SAE needs the passphrase itself, and PMF. In hex, so there's nothing to quote either
+    security = {"key_mgmt": "SAE", "ieee80211w": "2", "sae_password": password.encode().hex()}
   return {"ssid": ssid.encode().hex(), "scan_ssid": str(int(hidden)), **security}
+
+
+def takes_psk(flags: str) -> bool:
+  return "PSK" in flags.replace("FT/PSK", "")  # the driver can't do only 802.11r
+
+
+def sae_only(flags: str) -> bool:
+  """WPA3-Personal without WPA2. Not FT/SAE alone: the driver can't do only 802.11r"""
+  akms = {akm for rsn in re.findall(r"\[WPA2-([^\]]*)\]", flags) for akm in re.split(r"[+-]", rsn)}
+  return "SAE" in akms and not takes_psk(flags)
 
 
 def wpa_psk(ssid: str, password: str) -> str:
@@ -417,6 +443,38 @@ def start_hotspot(share: bool) -> subprocess.Popen | None:
                            f"--resolv-file={RESOLV_CONF}"])  # it watches the directory for changes
 
 
+def mounted_over(path: str) -> bool:
+  target = os.fsencode(path)
+  with open(MOUNTINFO, "rb") as f:  # sudo and systemd-run drop the launcher's environment, but not its mounts. Bytes: not all are UTF-8
+    return any(line.split()[4:5] == [target] for line in f)
+
+
+def bound_supplicant() -> str | None:
+  """The SHA-256 of the WPA3 fork's wpa_supplicant, if it's bound over the stock one and it's the one we start"""
+  target = os.path.realpath(SUPPLICANT)
+  if (found := shutil.which("wpa_supplicant")) is None or os.path.realpath(found) != target or not mounted_over(target):
+    return None
+  return hashlib.sha256(Path(SUPPLICANT).read_bytes()).hexdigest()
+
+
+def unbind_supplicant(digest: str) -> bool:
+  run("umount", "-l", SUPPLICANT)  # lazily, like the launcher: a running one keeps its file
+  if mounted_over(os.path.realpath(SUPPLICANT)):  # it failed, or there's another bind under it
+    log.warning("couldn't unbind the failed wpa_supplicant %s", digest)  # so no record: it didn't go back to the stock one
+    return False
+  return True
+
+
+def record_failed_supplicant(digest: str):
+  try:
+    with open(SUPPLICANT_FAILED, "a") as f:
+      f.write(f"{digest} networkd\n")
+      f.flush()
+      os.fsync(f.fileno())
+  except OSError as e:
+    log.warning("couldn't record the failed wpa_supplicant: %r", e)  # /data is full
+
+
 @dataclass
 class Client:
   """A UI"""
@@ -431,6 +489,7 @@ class Saved:
   path: str
   cp: configparser.ConfigParser
   address: str = ""
+  sae: bool = False
 
 
 @dataclass
@@ -440,6 +499,8 @@ class Attempt:
   nid: int
   deadline: float
   cp: configparser.ConfigParser | None = None  # to save it with, if it's new
+  sae: bool = False
+  associated: bool = False  # SAE: it got past the password once
 
 
 class Networkd:
@@ -452,6 +513,10 @@ class Networkd:
     self.networks: list[tuple[str, ...]] = []
     self.next_start = 0.
     self.last_scan = 0.
+    self.failures: list[float] = []  # when wpa_supplicant didn't start or died
+    self.supplicant_started: bool | None = None  # whether the last "wpa_supplicant -B" worked, until a failure was looked at
+    self.started_at = 0.  # when it ran
+    self.unbound: str | None = None  # the fork's wpa_supplicant we unbound, until the stock one ran SUPPLICANT_UP s or wlan0 was reset
 
     SOCKET.unlink(missing_ok=True)
     self.server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -473,6 +538,9 @@ class Networkd:
   def reset(self, iface: str):
     """It's new or gone, or we've just started, or wpa_supplicant died"""
     if iface == IFACE:
+      if self.unbound is not None:  # before the stock one ran SUPPLICANT_UP s: a Wi-Fi outage, say, not the fork's fault
+        log.warning("Wi-Fi fails with the stock wpa_supplicant too, so %s isn't recorded: the launcher binds it again at the next boot", self.unbound)
+        self.unbound = None
       self.ctrl: WpaCtrl
       self.running = False
       self.saved: dict[str, Saved] = {}
@@ -486,8 +554,38 @@ class Networkd:
       self.wrong_password = ""
       self.only_looked = False
       self.enable_at = float("inf")
+      self.sae: bool | None = None  # whether this wpa_supplicant can do SAE, once it said
       stop_hotspot()
     self.drop(iface)
+
+  def supports_sae(self) -> bool:
+    if self.sae is None:
+      reply = self.ctrl.request("GET_CAPABILITY auth_alg")
+      if not reply or reply.startswith("FAIL"):
+        return False  # ask again next time
+      self.sae = "SAE" in reply.split()
+    return self.sae
+
+  def supplicant_failed(self):
+    """Something went wrong. If the WPA3 fork's wpa_supplicant didn't start or died, and often: go on with the stock one"""
+    started, self.supplicant_started = self.supplicant_started, None  # once for each start
+    if started is None or run("pgrep", "-x", "wpa_supplicant", may_fail=True):
+      return  # it wasn't run (the conf couldn't be written), or it hangs, or something else went wrong
+    now = time.monotonic()
+    self.failures = [t for t in self.failures if t > now - SUPPLICANT_FAILURE_WINDOW] + [now]
+    if len(self.failures) >= SUPPLICANT_FAILURES and (digest := bound_supplicant()) is not None:
+      log.error("the WPA3 fork's wpa_supplicant %s failed %d times in %d s, going back to the stock one", digest, len(self.failures),
+                SUPPLICANT_FAILURE_WINDOW)
+      if unbind_supplicant(digest):
+        self.unbound = digest
+      self.failures = []
+
+  def supplicant_up(self):
+    """After an unbind, the stock wpa_supplicant started and has answered at every step for SUPPLICANT_UP s: so it was the fork's.
+    Any reset of wlan0 before that (a failure, a restart, wlan0 gone) means no record"""
+    if self.unbound is not None and self.supplicant_started and time.monotonic() > self.started_at + SUPPLICANT_UP:
+      record_failed_supplicant(self.unbound)  # the launcher binds it no more after three
+      self.unbound = None
 
   def ethernet(self, iface: str):
     try:
@@ -501,6 +599,7 @@ class Networkd:
       self.drop(iface)
 
   def start_supplicant(self):
+    self.supplicant_started = None  # what goes wrong before it runs isn't its fault
     run("pkill", "-9", "-x", "wpa_supplicant", may_fail=True)  # it may be stuck
     run("ip", "link", "set", IFACE, "down", may_fail=True)  # after a killed hotspot, the driver starts no other one before this
     conf = RUN / "wpa_supplicant.conf"
@@ -508,16 +607,19 @@ class Networkd:
     # Join what the last scan of the UI found without another one
     conf.write_text(f"ctrl_interface=DIR={os.path.dirname(CTRL_PATH)} GROUP=netdev\np2p_disabled=1\n" +
                     "autoscan=exponential:2:10\ndisable_scan_offload=1\nscan_res_valid_for_connect=15\n")
-    run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))  # -s: to the journal
+    self.supplicant_started = False  # and stays so if it can't be run at all
+    self.supplicant_started = run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))  # -s: to the journal
+    self.started_at = time.monotonic()
     self.ctrl = WpaCtrl()
     self.running = True
     for ssid, (path, cp) in {keyfile_ssid(cp): (path, cp) for path, cp in read_keyfiles() if cp is not None and not is_hotspot(cp)}.items():
       self.used = max(self.used, int(os.path.getmtime(path)))
-      settings = client_settings(ssid, get_password(cp), cp.get("wifi", "hidden", fallback="") == "true")
+      sae = is_sae(cp) and self.supports_sae()  # else as WPA-PSK, like before: it may be a transition network
+      settings = client_settings(ssid, get_password(cp), cp.get("wifi", "hidden", fallback="") == "true", sae)
       metered = cp.get("connection", "metered", fallback="")  # hardware.py reads it from id_str
       settings |= {"priority": str(int(os.path.getmtime(path)) - 2**31), "id_str": f'"{metered if metered in ("1", "2") else 0}"'}
       try:
-        self.saved[ssid] = Saved(self.ctrl.add_network(settings), path, cp)
+        self.saved[ssid] = Saved(self.ctrl.add_network(settings), path, cp, sae=sae)
       except ValueError as e:
         log.warning("skipping %s: %r", path, e)
     self.ctrl.ok("ENABLE_NETWORK all")
@@ -556,6 +658,14 @@ class Networkd:
     attempt = self.attempt
     if attempt is not None:
       wrong = any(re.match(rf"CTRL-EVENT-SSID-TEMP-DISABLED id={attempt.nid} .*reason=WRONG_KEY", e) for e in events)
+      if attempt.sae:
+        # SAE has no 4-way handshake to fail: the access point refuses our confirm. Some don't answer at all, so a new
+        # network that keeps failing or times out has the wrong password too, unless it ever got as far as the association
+        attempt.associated |= ((status.get("id") == str(attempt.nid) and state in ("ASSOCIATED", "4WAY_HANDSHAKE", "GROUP_HANDSHAKE", "COMPLETED")) or
+                               any(re.match(rf"CTRL-EVENT-CONNECTED .*\[id={attempt.nid} ", e) for e in events))
+        refused = any(re.match(r"CTRL-EVENT-AUTH-REJECT \S+ auth_type=3 auth_transaction=2 ", e) for e in events)
+        failed = now > attempt.deadline or any(re.match(rf"CTRL-EVENT-SSID-TEMP-DISABLED id={attempt.nid} .*reason=CONN_FAILED", e) for e in events)
+        wrong = wrong or refused or (attempt.cp is not None and not attempt.associated and failed)
       if self.ip and network == str(attempt.nid):
         self.joined(attempt)
       elif wrong or now > attempt.deadline:
@@ -598,11 +708,11 @@ class Networkd:
     if enable:
       self.ctrl.ok("ENABLE_NETWORK all")
 
-  def select(self, ssid: str, nid: int, cp: configparser.ConfigParser | None = None):
+  def select(self, ssid: str, nid: int, cp: configparser.ConfigParser | None = None, sae: bool = False):
     self.cancel(enable=False)
     self.ctrl.request("PING")  # discard events from before this selection, even if the id is reused
     self.ctrl.unread.clear()
-    self.attempt = Attempt(ssid, nid, time.monotonic() + CONNECT_TIMEOUT, cp)
+    self.attempt = Attempt(ssid, nid, time.monotonic() + CONNECT_TIMEOUT, cp, sae)
     self.ctrl.ok(f"SELECT_NETWORK {nid}")
 
   def joined(self, attempt: Attempt):
@@ -617,7 +727,7 @@ class Networkd:
     if attempt.cp is not None:
       old = self.saved.get(attempt.ssid)
       path = old.path if old is not None else f"{KEYFILE_DIR}/{attempt.cp['connection']['uuid']}.nmconnection"
-      self.saved[attempt.ssid] = Saved(attempt.nid, path, attempt.cp, self.ip)
+      self.saved[attempt.ssid] = Saved(attempt.nid, path, attempt.cp, self.ip, attempt.sae)
       if old is not None:
         self.ctrl.ok(f"REMOVE_NETWORK {old.nid}")
     saved = self.saved[attempt.ssid]
@@ -629,14 +739,17 @@ class Networkd:
   # *** the UI ***
 
   def do_connect(self, ssid: str, password: str, hidden: bool):
-    cp = new_keyfile(ssid, password, hidden)
+    # WPA3-only by the last scan: SAE. Hidden networks and the ones that also take WPA-PSK join with that, as before
+    flags = [f for _, _, f, name in self.networks if name == ssid]
+    sae = bool(password) and not hidden and any(map(sae_only, flags)) and not any(map(takes_psk, flags)) and self.supports_sae()
+    cp = new_keyfile(ssid, password, hidden, sae=sae)
     get_password(cp)  # a bad one or a bad name doesn't cost the network we're on
-    nid = self.ctrl.add_network({"id_str": '"0"', **client_settings(ssid, password, hidden)})
-    self.select(ssid, nid, cp)
+    nid = self.ctrl.add_network({"id_str": '"0"', **client_settings(ssid, password, hidden, sae)})
+    self.select(ssid, nid, cp, sae)
     self.temporary = nid
 
   def do_activate(self, ssid: str):
-    self.select(ssid, self.saved[ssid].nid)
+    self.select(ssid, self.saved[ssid].nid, sae=self.saved[ssid].sae)
 
   def do_forget(self, ssid: str):
     for path, cp in read_keyfiles():
@@ -728,9 +841,15 @@ class Networkd:
           self.start_supplicant()
         if self.running:
           self.wifi()
+          self.supplicant_up()
       except (OSError, ValueError) as e:
         log.warning("wpa_supplicant: %r", e)
         self.reset(IFACE)
+        if isinstance(e, OSError):  # it's gone, or never came
+          try:
+            self.supplicant_failed()
+          except OSError as err:
+            log.warning("wpa_supplicant fallback: %r", err)
     self.publish()
 
     socks = [self.server, *self.clients, *(d.sock for d in self.leases.values())]

@@ -91,9 +91,11 @@ that the pin names: `derived_from.agnos_py_blob`, or one in the optional
 `agnos_py_blob` itself; `validate_pin` rejects anything else). The launcher
 patches run `agnos.py --verify <manifest>` and only test its exit status, and
 the fork's `updated.py` change keeps calling `flash_agnos_update` with the same
-arguments. A blob is added only after the complete upstream diff shows that the
-`--verify`/`--swap` arguments, the exit codes, the module functions and the
-flashing and verification flow are unchanged. `pins.py` accepts the same blobs
+arguments. A blob is added only after the complete upstream diff shows that
+what the launcher and `updated.py` rely on is unchanged: the
+`--verify`/`--swap` arguments, the exit codes, the functions `updated.py`
+imports and their arguments, and that `--verify` and `--swap` swap only
+to a slot that passes the manifest check. `pins.py` accepts the same blobs
 for a `derived` pin and carries them over, with the upstream's blob as
 `agnos_py_blob`. Kernel follow's K0 accepts the newest pin's blobs; an
 automatic pin records only the blob it was built for. WPA3-Inputs hashes the pin
@@ -112,6 +114,30 @@ pin accepts both. Since the 0.11.3 respin (`fedbadc50`, 2026-12-10 JST), comma's
 release trees, including openpilot 1.0 (`4cbaf87`), have carried `124f74ef…`.
 It matches the 20.8 pin's `derived_from.agnos_py_blob`, so G3's blob check
 passes without the reviewed list.
+
+The 20.8 pin lists `129a98e7720309896567101523077cb0fcdb7c23` from openpilot
+#39779 ("installer: update AGNOS during install"), reviewed on 2026-12-29
+while the PR was still open at head `009509204`. Compared with `124f74ef…`,
+`verify_agnos_update` takes a new optional `force_full_check` argument and
+passes it to `verify_partition`, which already accepted it. The `--swap` loop
+moves from `__main__` into a new function, `flash_and_swap`, which comma's new
+Python installer also calls. `flash_and_swap` first hashes every partition of
+the target slot in full. If all hashes match the manifest, it swaps without
+flashing. Otherwise it runs the original verify, flash and swap loop unchanged.
+
+The command-line arguments, `--verify` and its exit codes 0 and 1, the progress
+lines on stdout and the functions `flash_agnos_update`, `get_target_slot_number`
+and `swap` are unchanged. #39779 leaves `launch_chffrplus.sh`, `launch_env.sh`,
+`updated.py` and the manifest untouched.
+
+With the fork's manifest, the new path applies only when the inactive slot
+already holds the WPA3 boot image and comma's other partitions bit for bit
+but lacks the system hash marker. An earlier swap cleared the marker and the
+bootloader fell back. The retry then swaps again without downloading system.
+The launcher still counts each attempt before running `agnos.py`, so the limit
+of 3 holds. This adds a path to the flashing flow but keeps what the launcher
+and `updated.py` rely on. The review used the diff and a file-backed simulation
+of both blobs. It did not include a device test.
 
 openpilot #39485 (2026-11-28) removed the device permission lines (`chgrp` and
 `chmod` of the GPU and `/dev/snd` nodes) from `agnos_init`, so no launcher

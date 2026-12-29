@@ -148,6 +148,7 @@ class TestAgnos20Follow(unittest.TestCase):
       "boot_url": upstream_url("20.9"),
       "boot_hash_raw": hashlib.sha256(self.base).hexdigest(),
       "system_hash_raw": self.system_hash, "agnos_py_blob": self.agnos_py,
+      "agnos_py_blobs_reviewed": ["129a98e7720309896567101523077cb0fcdb7c23"],
       "other_partitions": self.real_208["derived_from"]["other_partitions"],
     })
     self.assertEqual(self.calls, [upstream_url("20.9"), self.state["manual"]["20.8"]["derived_from"]["boot_url"]])

@@ -481,7 +481,8 @@ class TestAgnos20Compose(unittest.TestCase):
     pin = pins["20.8"]
     # AGNOS 20.8 (openpilot #39580, agnos-builder #777): 20.7's boot and bootloaders, a new system.
     self.assertEqual(pin["derived_from"], {**pins["20.7"]["derived_from"],
-                                           "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f"})
+                                           "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
+                                           "agnos_py_blobs_reviewed": ["129a98e7720309896567101523077cb0fcdb7c23"]})
     upstream, resolved = self.real_207_fixture(pin, "20.8")
     pin_file = self.work / "real-20.8-pin.json"
     pin_file.write_text(json.dumps(resolved))

@@ -140,8 +140,8 @@ class TestResolver(unittest.TestCase):
     self.assertNotEqual(boot["url"], pin_207["boot"]["url"])
     origin = pin["derived_from"]
     self.assertEqual(origin, {**pin_207["derived_from"],
-                              "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f"})
-    self.assertNotIn(compose.AGNOS_PY_REVIEWED, origin)
+                              "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
+                              "agnos_py_blobs_reviewed": ["129a98e7720309896567101523077cb0fcdb7c23"]})
     self.assertEqual(pin["wpa_supplicant"], pin_207["wpa_supplicant"])
     # The modem block is exactly the 20.6 override: 20.8's stock modem.py and modem.service are 20.6's again.
     self.assertEqual(pin["modem"], pin_206["modem"])
@@ -287,15 +287,23 @@ class TestResolver(unittest.TestCase):
           self.resolve()
         self.assertEqual(self.calls, [])
 
-  def test_repository_reviews_only_the_206_lint_blob(self):
+  def test_repository_reviewed_agnos_py_blobs(self):
     repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
     for version, pin in repository.items():
       compose.validate_pin(version, pin)
-    # commaai/openpilot 620e0d698 (#39508): logger and sys.exit only; flags, exit codes and flashing unchanged.
+    # openpilot #39508 (logger and sys.exit) for 20.6 and #39779 (flash_and_swap) for 20.8.
     self.assertEqual({version: pin["derived_from"].get("agnos_py_blobs_reviewed") for version, pin in repository.items()},
-                     {**dict.fromkeys(repository), "20.6": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"]})
+                     {**dict.fromkeys(repository),
+                      "20.6": ["124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"],
+                      "20.8": ["129a98e7720309896567101523077cb0fcdb7c23"]})
     self.assertEqual(compose.agnos_py_blobs(repository["20.6"]["derived_from"]),
                      ("de0fb24551b38b26a916d7e6c06b1d0b6c05a2c4", "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1"))
+
+  def test_repository_208_accepts_only_the_original_and_reviewed_agnos_py_blobs(self):
+    repository = json.loads((compose.ROOT / "agnos/pins.json").read_text())
+    blobs = compose.agnos_py_blobs(repository["20.8"]["derived_from"])
+    self.assertEqual(blobs, ("124f74efdc465fbd8d2a3a72fe4868ffb7d354e1", "129a98e7720309896567101523077cb0fcdb7c23"))
+    self.assertNotIn("c" * 40, blobs)
 
   def test_native_does_not_download_bases_or_require_agnos_py(self):
     self.set_stock(boot_image(sae=4, rsnxe=True))

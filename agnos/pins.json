@@ -244,6 +244,9 @@
       "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
       "system_hash_raw": "51242fd7fc3802fa56777cc442110a13c671015d6bbd5438bcff7d785c74813f",
       "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+      "agnos_py_blobs_reviewed": [
+        "129a98e7720309896567101523077cb0fcdb7c23"
+      ],
       "other_partitions": {
         "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
         "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",

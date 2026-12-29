@@ -1,5 +1,6 @@
 import json
 import socket
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
@@ -15,6 +16,30 @@ except (ImportError, OSError):
 # what networkd sends
 NO_STATE = {"ssid": None, "connected": False, "ip": "", "metered": 0, "networks": [], "saved": [], "wrong_password": None,
             "hotspot": False, "hotspot_password": "", "seen": 0}
+
+SAE_CACHE_TIME = 60.  # networkd may go back to a stock wpa_supplicant without SAE
+_sae_supported: tuple[bool, float] | None = None  # the last real reply, and when
+
+
+def _supports_sae() -> bool:
+  """Whether wpa_supplicant and the driver can do SAE (WPA3-Personal). Only a real reply is kept, for a while, so a failed one is asked again"""
+  global _sae_supported
+  if _sae_supported is not None and time.monotonic() < _sae_supported[1] + SAE_CACHE_TIME:
+    return _sae_supported[0]
+  try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+      sock.settimeout(0.2)
+      sock.bind("")  # Linux finds a free name
+      sock.connect(networkd.CTRL_PATH)
+      sock.send(b"GET_CAPABILITY auth_alg")
+      while (reply := sock.recv(8192).decode("utf-8", "replace").strip()).startswith("<"):
+        pass  # an event, not the reply
+  except OSError:
+    return False
+  if not reply or reply.startswith("FAIL"):
+    return False
+  _sae_supported = ("SAE" in reply.split(), time.monotonic())
+  return _sae_supported[0]
 
 
 def normalize_ssid(ssid: str) -> str:
@@ -55,20 +80,22 @@ class WifiState:
   status: ConnectStatus = ConnectStatus.DISCONNECTED
 
 
-def get_security_type(flags: str) -> SecurityType:
+def get_security_type(flags: str, sae: bool = False) -> SecurityType:
   if "PSK" in flags.replace("FT/PSK", ""):  # the driver can't do only 802.11r
     return SecurityType.WPA
+  if sae and networkd.sae_only(flags):  # mixed WPA2/WPA3 networks are WPA above: networkd joins them with WPA-PSK
+    return SecurityType.WPA3
   flags = flags.replace("[OWE-TRANS-OPEN]", "")  # an open network, whose encrypted twin has another name
   return SecurityType.UNSUPPORTED if "WPA" in flags or "RSN" in flags or "WEP" in flags or "OWE" in flags else SecurityType.OPEN
 
 
-def parse_scan_results(results: list[list[str]], tethering_ssid: str | None) -> list[Network]:
+def parse_scan_results(results: list[list[str]], tethering_ssid: str | None, sae: bool = False) -> list[Network]:
   """The strongest access point of each network"""
   networks: dict[str, Network] = {}
   for _, dbm, flags, ssid in sorted(results, key=lambda r: int(r[1])):  # the strongest of a name last
     strength = round((max(-100, min(-40, int(dbm))) + 100) / 60 * 100)  # NetworkManager's scale
     if ssid.strip("\0"):
-      networks[ssid] = Network(ssid, strength, get_security_type(flags), False)
+      networks[ssid] = Network(ssid, strength, get_security_type(flags, sae), False)
   if tethering_ssid is not None:  # a scan doesn't show it
     networks[tethering_ssid] = Network(tethering_ssid, 100, SecurityType.WPA, True)
   return list(networks.values())
@@ -242,7 +269,9 @@ class WifiManager:
   def _update(self, state: dict[str, Any]):
     prev, prev_wrong = self.wifi_state, self._state["wrong_password"]
     self._state = state
-    self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None)
+    # ask wpa_supplicant only when there is a WPA3-only network to show
+    sae = any(networkd.sae_only(flags) for _, _, flags, _ in state["networks"]) and _supports_sae()
+    self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None, sae)
     self._call(self._networks_updated, self.networks)
     if state["wrong_password"] and prev_wrong == "":  # not from before we were started
       self._call(self._need_auth, state["wrong_password"])

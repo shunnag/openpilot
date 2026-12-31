@@ -1,0 +1,474 @@
+Subject: [PATCH] WPA3 launcher for runit AGNOS: the fork's modem.py (APN authentication), next to networkd's
+
+Stacked on launcher-wpa3-runit.patch, for runit pins whose modem block is an override (AGNOS 21 and later); the systemd
+form is launcher-modem-agnos20.patch. wpa3_modem_override binds root's copy of the pinned wpa3/modem.py over
+/usr/comma/modem.py, wraps runit's finish for modem (the APN auth files go after every exit; an abnormal exit of the
+override while runsv wants it up puts stock back for the boot), restarts modem once and checks the new process for the
+fork's marker. See follow/PUBLISHING.md, "runit AGNOS".
+
+diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
+--- a/launch_chffrplus.sh
++++ b/launch_chffrplus.sh
+@@ -685,6 +685,441 @@ $stock_line"
+   return 0
+ }
+ 
++function wpa3_modem_status {
++  # "run: /run/service/modem: (pid 123) 45s; run: log: ..." -> WPA3_MD_PID=123 WPA3_MD_UP=45; both empty when modem is
++  # not up
++  local status re='^run: [^:]*: \(pid ([0-9]+)\) ([0-9]+)s'
++  WPA3_MD_PID="" WPA3_MD_UP=""
++  status=$(sudo sv status "$1" 2>/dev/null) || true
++  if [[ $status =~ $re ]]; then
++    WPA3_MD_PID=${BASH_REMATCH[1]} WPA3_MD_UP=${BASH_REMATCH[2]}
++  fi
++}
++
++function wpa3_modem_finish {
++  # The fork part of modem's finish wrapper, run by runsv as root after every exit of modem.py:
++  # $1 modem.py, $2 the override's SHA-256, $3 the failure record, $4 the state file, $5 mountinfo, $6 the directory of
++  # pppd's APN auth files, $7 the launcher's restart token, $8 the revert claim, $9 modem's supervise/status, $10 the
++  # proc root, $11 $12 runsv's arguments: the exit code (-1 when killed) and the signal
++  local sys="$1" sha="$2" failed="$3" state="$4" token="$7" claim="$8" code="${11}" signal="${12}"
++  # pppd reads its options file when it starts: whatever ended modem.py, the APN secret does not stay in /dev/shm
++  rm -f "$6"/modem_pppd_auth_* || echo "WPA3: cannot remove the PPP auth files"
++  case "$code" in ''|*[!0-9-]*) code="?" ;; esac
++  case "$signal" in ''|*[!0-9]*) signal="?" ;; esac
++  # The process the launcher's own restart ended ran before the override (stock): never counted, however it ended
++  if rm -- "$token" 2>/dev/null; then
++    echo "WPA3: the modem.py that ran before the launcher's restart exited with code $code, signal $signal: not counted"
++    return 0
++  fi
++  case "$code/$signal" in
++    0/0|-1/15) return 0 ;;  # sv restart / down: TERM ends AGNOS 21's modem.py at once (no handler), or a clean exit
++  esac
++  # Not ours (nothing bound, or not the override read through the bind), or already put back: nothing to do
++  WPA3_MOUNTINFO="$5" wpa3_mounted "$sys" && [ "$(wpa3_sha256 "$sys")" = "$sha" ] || return 0
++  # A stop on purpose: runit's stage 3 (AGNOS 21's /etc/runit/3: sv down for every service, then kill -TERM -1 and
++  # kill -KILL -1) or an operator's sv down / force-stop, when runsv wants it down. When that cannot be read, only a
++  # shutdown in progress is
++  case "$(wpa3_runsv_want "$9")" in
++    u) ;;
++    d)
++      echo "WPA3: modem.py exited with code $code, signal $signal while runsv wanted it down: not counted"
++      return 0 ;;
++    *)
++      if wpa3_runit_stopping "${10}"; then
++        echo "WPA3: modem.py exited with code $code, signal $signal during the shutdown: not counted"
++        return 0
++      fi ;;
++  esac
++  # One record per failure: when the revert is claimed already (the launcher is reverting the override right now, or a
++  # revert earlier in this boot left it bound), whoever claimed it records, not this. Unbound now either way, so a bound
++  # override never crash-loops unnoticed
++  local recorder=1
++  wpa3_claim "" "$claim" || recorder=""
++  umount -l "$sys" || echo "WPA3: lazy unmount of $sys failed"
++  if [ -z "$recorder" ]; then
++    echo "WPA3: modem.py exited with code $code, signal $signal after its revert was claimed: unbound, not recorded again"
++    return 0
++  fi
++  printf '%s exit:%s/%s\n' "$sha" "$code" "$signal" >> "$failed" || echo "WPA3: cannot record the modem failure"
++  printf 'inactive service-failure\n' > "$state" || echo "WPA3: cannot write the modem state"
++  echo "WPA3: modem.py exited with code $code, signal $signal: the stock modem.py runs from now on in this boot"
++}
++
++function wpa3_modem_override {
++  local sys="${WPA3_MODEM_SYS:-/usr/comma/modem.py}"
++  local services="${WPA3_SERVICES_SH:-/usr/comma/services.sh}"
++  local service="${WPA3_MODEM_SERVICE_DIR:-/run/service/modem}"
++  local run_dir="${WPA3_RUN_DIR:-/run/wpa3}"
++  local bin="${WPA3_MODEM_BIN:-$DIR/wpa3/modem.py}"
++  local state_path="${WPA3_MODEM_STATE:-/run/wpa3_modem_state}"
++  local failed="${WPA3_MODEM_FAILED:-/data/wpa3_modem_failed}"
++  local off="${WPA3_MODEM_OFF:-/data/wpa3_modem_off}"
++  local status_path="${WPA3_MODEM_STATUS:-/dev/shm/modem}"
++  local auth_dir="${WPA3_MODEM_AUTH_DIR:-/dev/shm}"
++  local proc_root="${WPA3_PROC_ROOT:-/proc}"
++  local python="${WPA3_PYTHON:-/usr/bin/python3}"
++  local clock="${WPA3_MODEM_CLOCK:-wpa3_networkd_clock}" pause="${WPA3_MODEM_SLEEP:-sleep}"
++  # AGNOS 21's modem.py has no TERM handler: TERM ends it at once (finish -1 15), then the stock finish's kill_all ends
++  # pppd (KILL from 2 s), so the new process starts within about 3 s; the wait is a guard for one that cannot die. This
++  # launcher never sends it KILL. runit's stage 3 sends it only to what outlives kill -TERM -1, and an operator may (sv
++  # force-stop); runsv wants modem down then, and the finish wrapper does not count that exit
++  local stop_wait="${WPA3_MODEM_STOP_WAIT:-30}" window="${WPA3_MODEM_WINDOW:-20}" settle=3
++  # The one-shot token: the next exit of modem.py is the stock process this run's own restart ends (the finish wrapper
++  # consumes it). The claim: who reverts in this boot, the launcher or the finish wrapper (see wpa3_claim). It is also
++  # the latch: once it exists, nothing binds the override again until the next boot
++  local token="$run_dir/modem.restart-token" claim="$run_dir/modem.revert"
++  local stock_line=". $services finish modem \"\$@\""
++  local sys_hash line state="" existing wrapper tmp old_pid bound=""
++  # modem.py's state file until the deadline. Exit 0: the fork's marker (fork_apn_auth, in every state the override
++  # publishes); 1: the last state read has no marker; 2: no state
++  local marker_check='import json, sys, time
++end = time.monotonic() + float(sys.argv[2])
++while True:
++    try:
++        with open(sys.argv[1]) as f:
++            state = json.load(f)
++    except (OSError, ValueError):
++        state = None
++    if isinstance(state, dict) and state.get("fork_apn_auth") in ("none", "pap", "chap"):
++        sys.exit(0)
++    if time.monotonic() >= end:
++        sys.exit(1 if isinstance(state, dict) else 2)
++    time.sleep(0.2)'
++
++  # A tree for systemd or without a modem override, or an image that does not run runit: nothing to do here
++  [ "${WPA3_INIT:-}" = runit ] && [ -n "${WPA3_MODEM_SHA256:-}" ] || return 0
++  wpa3_runit_running || return 0
++
++  function wpa3_modem_state {
++    printf '%s\n' "$*" | sudo tee "$state_path" >/dev/null || echo "WPA3: cannot write modem state"
++    echo "WPA3: modem $*"
++  }
++
++  function wpa3_modem_token_clear {
++    [ ! -e "$token" ] || sudo rm -f "$token" || echo "WPA3: cannot remove the modem restart token"
++  }
++
++  function wpa3_modem_wrapped_up {
++    # The finish wrapper put stock back in this boot: it claims first. Its state only when the claim could not be made
++    local current=""
++    [ ! -e "$claim" ] || return 0
++    if [ -f "$state_path" ]; then
++      { read -r current < "$state_path"; } 2>/dev/null || current=""
++    fi
++    [ "$current" = "inactive service-failure" ]
++  }
++
++  function wpa3_modem_held {
++    # $1: a state. The states of a revert in this boot, which hold until the next boot
++    case "$1" in
++      "inactive service-failure"|"inactive start"|"inactive restart-timeout"|"inactive no-state"|"inactive no-marker"|\
++      "inactive check"|"inactive restore-failed") return 0 ;;
++    esac
++    return 1
++  }
++
++  function wpa3_modem_latched {
++    # The revert of this boot is claimed: whoever claimed it put stock back (and recorded, when it records). Stock stays
++    # until the next boot whatever the state file says: nothing is bound, restarted or recorded here. A bind still there
++    # (its unmount failed, or the run that claimed was stopped before it) goes now, and any state but a held one becomes
++    # "inactive service-failure". Sets WPA3_MD_HELD to the state
++    WPA3_MD_HELD=""
++    if wpa3_mounted "$sys"; then
++      echo "WPA3: the modem override was put back in this boot but is still bound; unbinding it, no record"
++      wpa3_unbind "$sys" || true
++    fi
++    if [ -f "$state_path" ]; then
++      { read -r WPA3_MD_HELD < "$state_path"; } 2>/dev/null || WPA3_MD_HELD=""
++    fi
++    if ! wpa3_modem_held "$WPA3_MD_HELD"; then
++      WPA3_MD_HELD="inactive service-failure"
++      wpa3_modem_state "$WPA3_MD_HELD"
++    fi
++  }
++
++  function wpa3_modem_keep {
++    # "$@": an "active" state naming $bound. Written only while that override is still what is bound over modem.py and
++    # no revert is claimed, both checked right before the write, and the claim again after it: the finish wrapper may
++    # revert at any moment, and its state stands then. False when that override is no longer bound and nothing is
++    # claimed: the caller's check failed
++    if wpa3_mounted "$sys" && [ ! -e "$claim" ] && [ "$(wpa3_sha256 "$sys")" = "$bound" ]; then
++      wpa3_modem_state "$@"
++      [ -e "$claim" ] || return 0
++    fi
++    [ -e "$claim" ] || return 1
++    wpa3_modem_latched
++    echo "WPA3: modem override failed; the stock modem.py runs"
++    return 0
++  }
++
++  function wpa3_modem_verify {
++    # $1: restart (this run bound the override and restarted modem; $2 is its PID before the restart, or empty) or check
++    # (an earlier run in this boot did; nothing restarts now). Sets WPA3_MD_RESULT:
++    #   ok               the same process ran modem.py with the override bound, and published the fork's marker
++    #   unverified       check only: the same, but no state came in the window
++    #   check-no-marker  check only: the same, but its state lacks the fork's marker
++    #   service-failure  the finish wrapper took over (it records the exit itself)
++    #   start            restart only: modem.py itself failed after its new process appeared: another PID, not modem.py,
++    #                    or the override is no longer what is bound over it
++    #   check            check only: the same process check failed (wpa3_modem_settle looks whether it was a stop)
++    #   restart-timeout  restart only: no new process when the stop wait ended (5 s more if the old one was gone by then:
++    #                    runsv runs ./finish before ./run). An override that cannot start at all crashes under runsv, and
++    #                    the finish wrapper records that
++    #   old-running      restart only: the same, but the restart token is still there: the old (stock) process has not
++    #                    ended, so the override never ran (no record)
++    #   no-state         restart only: the new process published no state in the window
++    #   no-marker        restart only: it published a state without the fork's marker (not the override)
++    local deadline pid="" marker=0 extended=""
++    WPA3_MD_MODE=$1 WPA3_MD_RESULT=start
++    [ "$1" = restart ] || WPA3_MD_RESULT=check
++    # Its process: after a restart, the first one that is not the old one, which may take a while to stop
++    if [ "$1" = restart ]; then
++      deadline=$(( $("$clock") + stop_wait ))
++    else
++      deadline=$(( $("$clock") + window ))
++    fi
++    while :; do
++      if wpa3_modem_wrapped_up; then
++        WPA3_MD_RESULT="service-failure"
++        return 0
++      fi
++      wpa3_modem_status "$service"
++      if [ -n "$WPA3_MD_PID" ] && { [ "$1" = check ] || [ "$WPA3_MD_PID" != "$2" ]; }; then
++        pid=$WPA3_MD_PID
++        break
++      fi
++      if [ "$("$clock")" -ge "$deadline" ]; then
++        # The old process is gone, but runsv shows no new one yet (it runs ./finish, then ./run): up to 5 s more, once
++        [ "$1" = restart ] && [ -z "$WPA3_MD_PID" ] && [ -z "$extended" ] || break
++        extended=1 deadline=$(( $("$clock") + 5 ))
++      fi
++      "$pause" 1 || break
++    done
++    if [ -z "$pid" ]; then
++      if [ "$1" = restart ]; then
++        WPA3_MD_RESULT="restart-timeout"
++        # A restart token stays until a revert has unbound the override: the old process may still exit
++        [ ! -e "$token" ] || WPA3_MD_RESULT="old-running"
++      fi
++      return 0
++    fi
++    # A new process: the old one has exited and its finish has run (runsv starts run after finish), so the token is used
++    wpa3_modem_token_clear
++    # Its state, for the window
++    deadline=$(( $("$clock") + window ))
++    "$python" -I -c "$marker_check" "$status_path" "$window" >/dev/null 2>&1 || marker=$?
++    # The same process for a few seconds, running modem.py, with the override still bound over it
++    while :; do
++      wpa3_modem_status "$service"
++      [ "$WPA3_MD_PID" = "$pid" ] && [ "${WPA3_MD_UP:-0}" -lt "$settle" ] && [ "$("$clock")" -lt "$deadline" ] || break
++      "$pause" 1 || break
++    done
++    if wpa3_modem_wrapped_up; then
++      WPA3_MD_RESULT="service-failure"
++      return 0
++    fi
++    if [ "$WPA3_MD_PID" != "$pid" ] || ! { tr '\0' '\n' < "$proc_root/$pid/cmdline"; } 2>/dev/null | grep -Fxq -- "$sys" ||
++       ! wpa3_mounted "$sys" || [ "$(wpa3_sha256 "$sys")" != "$bound" ]; then
++      return 0
++    fi
++    case "$1/$marker" in
++      */0) WPA3_MD_RESULT=ok ;;
++      check/1) WPA3_MD_RESULT="check-no-marker" ;;
++      check/*) WPA3_MD_RESULT=unverified ;;
++      */1) WPA3_MD_RESULT="no-marker" ;;
++      *) WPA3_MD_RESULT="no-state" ;;
++    esac
++    return 0
++  }
++
++  function wpa3_modem_revert {
++    # $1: the verdict; $2: unrecorded when the override never ran. Stock goes back, the record names what was bound,
++    # then modem restarts once more. One "start" record refuses the override; restart-timeout, no-state, no-marker and
++    # check count toward the three
++    if ! wpa3_claim sudo "$claim"; then
++      wpa3_modem_token_clear
++      wpa3_modem_latched
++      echo "WPA3: modem override failed; the finish wrapper put stock back and recorded it"
++      return 0
++    fi
++    wpa3_unbind "$sys" || true
++    wpa3_modem_token_clear  # unbound now: no later exit can be the override's
++    if [ "${2:-}" = unrecorded ]; then
++      echo "WPA3: the modem.py that ran before the launcher's restart has not ended, so the override never ran: not recorded"
++    else
++      wpa3_record "$failed" "$bound" "$1"
++    fi
++    if [ "$(wpa3_sha256 "$sys")" = "$WPA3_MODEM_STOCK_SHA256" ]; then
++      wpa3_modem_state inactive "$1"
++    else
++      wpa3_modem_state inactive restore-failed
++    fi
++    sudo sv restart "$service" || true
++  }
++
++  function wpa3_modem_settle {
++    # After wpa3_modem_verify: the state it found, or back to stock. An "active" state only through wpa3_modem_keep; an
++    # override no longer bound there fails the check after all (start, or check in check mode)
++    local failed_kind=start
++    [ "$WPA3_MD_MODE" = restart ] || failed_kind=check
++    case "$WPA3_MD_RESULT" in
++      ok) wpa3_modem_keep active "$bound" && return 0 ;;
++      unverified) wpa3_modem_keep active "$bound" unverified && return 0 ;;
++      check-no-marker) wpa3_modem_keep active "$bound" no-marker && return 0 ;;
++      service-failure)
++        wpa3_modem_latched
++        echo "WPA3: modem override failed; the stock modem.py runs"
++        return 0 ;;
++    esac
++    case "$WPA3_MD_RESULT" in
++      ok|unverified|check-no-marker) WPA3_MD_RESULT=$failed_kind ;;
++    esac
++    "$pause" 1 || true  # the finish wrapper may be writing its record
++    if wpa3_modem_wrapped_up; then
++      wpa3_modem_latched
++      echo "WPA3: modem override failed; the stock modem.py runs"
++      return 0
++    fi
++    if [ "$WPA3_MD_RESULT" = check ] && [ "$(wpa3_runsv_want "$service/supervise/status" sudo)" = d ]; then
++      wpa3_modem_keep active "$bound" down && return 0  # stopped on purpose (sv down): kept, no record
++    fi
++    if [ "$WPA3_MD_RESULT" = old-running ]; then
++      wpa3_modem_revert restart-timeout unrecorded  # held for the boot, no strike
++    else
++      wpa3_modem_revert "$WPA3_MD_RESULT"
++    fi
++  }
++
++  # Earlier in this boot the override went back to stock (the finish wrapper, or the launcher's revert): it stays so
++  # until the next boot, and a later launcher run neither binds nor restarts modem again. The claim decides; the state
++  # alone only when the claim could not be made
++  if [ -e "$claim" ]; then
++    wpa3_modem_latched
++    echo "WPA3: the modem override went back to stock in this boot ($WPA3_MD_HELD); it stays so until the next boot"
++    return 0
++  fi
++  if [ -f "$state_path" ]; then
++    { read -r state < "$state_path"; } 2>/dev/null || state=""
++  fi
++  if wpa3_modem_held "$state"; then
++    echo "WPA3: the modem override went back to stock in this boot ($state); it stays so until the next boot"
++    return 0
++  fi
++  if [ ! -f "$sys" ] || [ ! -f "$bin" ]; then
++    wpa3_modem_state inactive missing-file
++    return 0
++  fi
++  if ! sys_hash=$(wpa3_sha256 "$sys"); then
++    wpa3_modem_state inactive hash-error
++    return 0
++  fi
++  if wpa3_mounted "$sys"; then
++    # A launcher run earlier in this boot bound an override (an overlay update or a restarted session runs the launcher
++    # again). What is bound stays until the next boot: it is checked, without a restart, when this tree pins the same
++    # file, and else left as it is
++    bound=$sys_hash
++    wpa3_modem_token_clear  # left by a launcher run that ended early: no restart of this run's
++    if [ "$bound" != "$WPA3_MODEM_SHA256" ]; then
++      wpa3_modem_keep active previous-pins "$bound" ||
++        echo "WPA3: what was bound over modem.py went away during this run; nothing changed"
++      return 0
++    fi
++    wpa3_modem_verify check
++    wpa3_modem_settle
++    return 0
++  fi
++  if [ "$sys_hash" != "${WPA3_MODEM_STOCK_SHA256:-}" ]; then
++    wpa3_modem_state inactive stock-hash
++    return 0
++  fi
++  if [ -e "$off" ]; then
++    wpa3_modem_state inactive off
++    return 0
++  fi
++  if wpa3_refused "$failed" "$WPA3_MODEM_SHA256"; then
++    wpa3_modem_state inactive retry-limit
++    return 0
++  fi
++  if [ "$(wpa3_sha256 "$bin")" != "$WPA3_MODEM_SHA256" ]; then
++    wpa3_modem_state inactive override-hash
++    return 0
++  fi
++  line=$(awk '$1 == "run_service" && $4 == "modem"' "$services" 2>/dev/null) || line=""
++  case "$line" in
++    *$'\n'*) line="" ;;  # more than one
++  esac
++  if [ -z "$line" ] || [ "$(printf '%s' "$line" | sha256sum | cut -d ' ' -f 1)" != "${WPA3_MODEM_SERVICE_LINE_SHA256:-}" ]; then
++    wpa3_modem_state inactive service-line
++    return 0
++  fi
++  existing=""
++  if [ -f "$service/finish" ]; then
++    existing=$(< "$service/finish") || existing=""
++  fi
++  wrapper="#!/bin/bash
++# WPA3 fork: modem finish wrapper from launch_chffrplus.sh. It removes pppd's APN auth files after every exit of
++# modem.py, and after an abnormal exit of the override while runsv wants it up puts the stock modem.py back for this
++# boot. Its failure is ignored, and the last line is the stock finish, which always runs. Its own lines are printed
++# when the shell exits, after the stock finish's: last, like those, so a hung log cannot hold kill_all
++$(declare -f wpa3_mounted wpa3_sha256 wpa3_runsv_want wpa3_runit_stopping wpa3_claim wpa3_modem_finish)
++wpa3_lines=\$(wpa3_modem_finish $(printf '%q ' "$sys" "$WPA3_MODEM_SHA256" "$failed" "$state_path" "${WPA3_MOUNTINFO:-/proc/self/mountinfo}" \
++  "$auth_dir" "$token" "$claim" "$service/supervise/status" "$proc_root")\"\$@\" 2>&1) || true
++trap '[ -z \"\$wpa3_lines\" ] || printf \"%s\\n\" \"\$wpa3_lines\"' EXIT
++$stock_line"
++  if [ "$existing" != "$wrapper" ]; then
++    case "$existing" in
++      "#!/bin/bash"$'\n'"$stock_line") ;;
++      "#!/bin/bash"$'\n'"# WPA3 fork: modem finish wrapper"*$'\n'"$stock_line") ;;
++      *)
++        wpa3_modem_state inactive finish-unknown
++        return 0 ;;
++    esac
++  fi
++
++  # Root's copy, checked after the copy: an update of /data/openpilot cannot change what runs
++  if ! sudo install -d -o root -g root -m 0755 "$run_dir" ||
++     ! sudo install -o root -g root -m 0644 "$bin" "$run_dir/modem.py" ||
++     [ "$(wpa3_sha256 "$run_dir/modem.py")" != "$WPA3_MODEM_SHA256" ]; then
++    wpa3_modem_state inactive copy
++    return 0
++  fi
++  if ! "$python" -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$run_dir/modem.py" >/dev/null 2>&1; then
++    wpa3_modem_state inactive compile
++    return 0
++  fi
++  if [ "$existing" != "$wrapper" ]; then
++    tmp="$service/.finish.wpa3"
++    if ! printf '%s\n' "$wrapper" | sudo tee "$tmp" >/dev/null || ! sudo chmod 0755 "$tmp" ||
++       ! "${WPA3_BASH:-bash}" -n "$tmp" || ! sudo mv -f "$tmp" "$service/finish"; then
++      sudo rm -f "$tmp" || true
++      wpa3_modem_state inactive finish-install
++      return 0
++    fi
++  fi
++
++  wpa3_modem_status "$service"
++  old_pid=$WPA3_MD_PID
++  # The process up now is stock, so its exit at this run's restart is not the override's: a token for the finish
++  # wrapper, written before the bind. None when modem is not up: its next exit is the override's
++  if [ -z "$old_pid" ]; then
++    wpa3_modem_token_clear
++  elif ! printf '%s\n' "$old_pid" | sudo tee "$token" >/dev/null; then
++    echo "WPA3: cannot write the modem restart token"
++  fi
++  if ! sudo mount --bind "$run_dir/modem.py" "$sys" || [ "$(wpa3_sha256 "$sys")" != "$WPA3_MODEM_SHA256" ]; then
++    wpa3_unbind "$sys" || true
++    wpa3_modem_token_clear
++    wpa3_modem_state inactive bind
++    return 0
++  fi
++  bound=$WPA3_MODEM_SHA256
++  sudo sv restart "$service" || echo "WPA3: modem restart reported a problem; checking it"
++  wpa3_modem_verify restart "$old_pid"
++  wpa3_modem_settle
++  wpa3_modem_token_clear  # whatever happened: the token never outlives this run
++  return 0
++}
++
+ function agnos_init {
+   # TODO: move this to agnos
+   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
+@@ -695,6 +1130,8 @@ function agnos_init {
+ 
+   # Before the update check: on a WPA3-only network the download needs the fork's networkd too
+   wpa3_networkd_override
++  # The fork's modem.py too: with APN authentication (PAP/CHAP) the download can also go over cellular
++  wpa3_modem_override
+ 
+   # Check if AGNOS update is required
+   if [ "$(< "${WPA3_VERSION_PATH:-/VERSION}")" != "$AGNOS_VERSION" ] || wpa3_boot_needed; then
+diff --git a/launch_env.sh b/launch_env.sh
+--- a/launch_env.sh
++++ b/launch_env.sh
+@@ -17,4 +17,8 @@ export WPA3_INIT="__WPA3_INIT__"
+ export WPA3_NETWORKD_OVERRIDES="__WPA3_NETWORKD_OVERRIDES__"
+ export WPA3_SUPPLICANT_SHA256="__WPA3_SUPPLICANT_SHA256__"
+ 
++export WPA3_MODEM_STOCK_SHA256="__WPA3_MODEM_STOCK_SHA256__"
++export WPA3_MODEM_SERVICE_LINE_SHA256="__WPA3_MODEM_SERVICE_LINE_SHA256__"
++export WPA3_MODEM_SHA256="__WPA3_MODEM_SHA256__"
++
+ export STAGING_ROOT="/data/safe_staging"

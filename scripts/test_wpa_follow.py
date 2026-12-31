@@ -91,7 +91,9 @@ class SparseTests(unittest.TestCase):
 FAKE_DEBUGFS = '''#!/usr/bin/env python3
 import os, shutil, sys
 root, (verb, _, rest) = os.environ["FAKE_EXT4"], sys.argv[2].partition(" ")
-if verb == "stat" and os.path.isfile(root + rest):
+if verb == "stat" and os.path.islink(root + rest):
+  print("Inode: 13   Type: symlink    Mode:  0777\\nUser:     0   Group:     0   Size: 3")
+elif verb == "stat" and os.path.isfile(root + rest):
   print(f"Inode: 12   Type: regular    Mode:  0644\\nUser:     0   Group:     0   Size: {os.path.getsize(root + rest)}")
 elif verb == "dump":
   source, target = rest.split(" ", 1)
@@ -101,20 +103,399 @@ else:
 '''
 
 
+# A services.sh with the shape of AGNOS 21's (agnos-builder f46029dac): dispatch line, frame functions, hooks, one
+# run_service line per service and the generator block at the end.
+SERVICES_SH = '''#!/bin/bash
+ACTION=$1 NAME=$2 CODE=$3 SIGNAL=$4
+NAMES=()
+
+function run_service {
+  NAMES+=("$3")
+  [ "$3" = "$NAME" ] || return
+  "$ACTION" "$@"
+  exit
+}
+
+function run {
+  local tier=$1 user=$2
+  shift 3
+  [ "$tier" = app ] || enter_background
+  hook before
+  exec "$@"
+}
+
+function finish {
+  kill_all "/sys/fs/cgroup/$1/$3"
+  hook after
+}
+
+function log { enter_background; exec logger -t "$NAME"; }
+
+function hook {
+  ! declare -F "$1_$NAME" > /dev/null || "$1_$NAME"
+}
+
+function enter_background { ionice -c idle -p $$; }
+
+function kill_all {
+  kill -TERM $(< "$1/cgroup.procs")
+}
+
+function before_ssh { true; }
+
+run_service background root ssh /usr/sbin/sshd -D
+run_service background root networkd /usr/bin/python3 -IB /usr/comma/networkd.py
+run_service background comma modem /usr/bin/python3 -u /usr/comma/modem.py
+
+mkdir -p /run/service
+exec runsvdir -P /run/service < /dev/null
+'''
+SERVICE_LINES = {'networkd': 'run_service background root networkd /usr/bin/python3 -IB /usr/comma/networkd.py',
+                 'modem': 'run_service background comma modem /usr/bin/python3 -u /usr/comma/modem.py'}
+DPKG = b'Package: wpasupplicant\nVersion: 2:2.10-21ubuntu0.4\n\n'
+
+
+# userspace/root/usr/comma/services.sh of agnos-builder f46029dac, verbatim: the file in the AGNOS 21 image (system
+# 61269e0a...). scripts/fixtures/agnos21-system-probe-v3.json records its frame and service lines.
+REAL_SERVICES_SH = ROOT / 'scripts/fixtures/agnos-builder-f46029dac/services.sh'
+
+
+class ServicesFrameTests(unittest.TestCase):
+  def test_service_lines(self):
+    self.assertEqual(probe.service_lines(SERVICES_SH), SERVICE_LINES)
+    for text, expected in (
+      (SERVICES_SH.replace(SERVICE_LINES['networkd'], SERVICE_LINES['networkd'] + '\n' + SERVICE_LINES['networkd']),
+       {**SERVICE_LINES, 'networkd': None}),
+      (SERVICES_SH.replace(SERVICE_LINES['modem'] + '\n', ''), {**SERVICE_LINES, 'modem': None}),
+      (SERVICES_SH.replace('root networkd ', 'root networkd2 '), {**SERVICE_LINES, 'networkd': None}),
+      # A continued service line is not one line: the pin could not record it.
+      (SERVICES_SH.replace(SERVICE_LINES['networkd'], SERVICE_LINES['networkd'] + ' \\\n  -v'), {**SERVICE_LINES, 'networkd': None}),
+      ('', {'networkd': None, 'modem': None}),
+    ):
+      with self.subTest(expected=expected):
+        self.assertEqual(probe.service_lines(text), expected)
+
+  def test_frame_covers_the_service_path_only(self):
+    frame = probe.service_frame(SERVICES_SH)
+    self.assertRegex(frame, '^[0-9a-f]{64}$')
+    # Other services, their hooks and the service lines themselves are outside the frame.
+    for old, new in (('function before_ssh { true; }', 'function before_ssh { false; }'),
+                     ('/usr/sbin/sshd -D', '/usr/sbin/sshd -D -e'),
+                     (SERVICE_LINES['networkd'], SERVICE_LINES['networkd'] + ' -v')):
+      with self.subTest(unchanged=new):
+        self.assertEqual(probe.service_frame(SERVICES_SH.replace(old, new)), frame)
+    for old, new in (('  hook before\n', '  hook before\n  ulimit -n 64\n'),
+                     ('kill -TERM', 'kill -KILL'),
+                     ('exec logger -t', 'exec logger -s -t'),
+                     ('ionice -c idle', 'ionice -c best-effort'),
+                     ('"$ACTION" "$@"', '"$ACTION" "$@" || true'),
+                     ('function before_ssh { true; }', 'function before_ssh { true; }\nfunction before_networkd { true; }'),
+                     ('exec runsvdir -P', 'exec runsvdir -P -x')):
+      with self.subTest(changed=new):
+        self.assertNotEqual(probe.service_frame(SERVICES_SH.replace(old, new)), frame)
+    for old, new in (('function kill_all {', 'function kill_everything {'),
+                     ('function kill_all {', 'kill_all() {'),
+                     ('function hook {', 'function hook {\n}\nfunction hook {'),
+                     ('ACTION=$1 NAME=$2 CODE=$3 SIGNAL=$4', 'ACTION=$1 NAME=$2'),
+                     ('mkdir -p /run/service', 'mkdir -p /run/sv')):
+      with self.subTest(unclear=new):
+        self.assertIsNone(probe.service_frame(SERVICES_SH.replace(old, new)))
+
+
+  def test_frame_covers_the_top_level_statements(self):
+    frame = probe.service_frame(SERVICES_SH)
+    networkd, modem = SERVICE_LINES['networkd'], SERVICE_LINES['modem']
+    # Blank and comment lines and other services' lines stay outside.
+    for old, new in (('NAMES=()\n', 'NAMES=()\n\n# a comment\n   # another\n'),
+                     ('run_service background root ssh', 'run_service foreground root ssh')):
+      with self.subTest(unchanged=new):
+        self.assertEqual(probe.service_frame(SERVICES_SH.replace(old, new)), frame)
+    # Any other statement outside a function, and where it sits against the networkd and modem lines, is inside.
+    before, after = (SERVICES_SH.replace(networkd, 'export X=1\n' + networkd),
+                     SERVICES_SH.replace(networkd, networkd + '\nexport X=1'))
+    frames = {frame, probe.service_frame(before), probe.service_frame(after),
+              probe.service_frame(SERVICES_SH.replace(networkd, modem + '\n' + networkd).replace(networkd + '\n' + modem, networkd)),
+              probe.service_frame(SERVICES_SH.replace('NAMES=()', 'NAMES=(x)')),
+              probe.service_frame(SERVICES_SH.replace('NAMES=()\n', 'NAMES=()\nulimit -n 64\n')),
+              probe.service_frame(SERVICES_SH.replace('NAMES=()\n', 'NAMES=()\nif true; then run_service background root x /bin/true; fi\n'))}
+    self.assertEqual(len(frames), 7)
+    self.assertNotIn(None, frames)
+    # Lines that could hide a statement make the frame unclear.
+    for old, new in (('NAMES=()', 'NAMES=( \\\n)'),
+                     ('NAMES=()', 'NAMES="(\n)"'),
+                     ('function before_ssh { true; }', 'before_ssh() { true; }'),
+                     (networkd, '  ' + networkd),
+                     (networkd, networkd + ' \\\n  -v'),
+                     ('NAMES=()\n', 'NAMES=()\nif true; then\n  run_service background root x /bin/true\nfi\n')):
+      with self.subTest(unclear=new):
+        self.assertIsNone(probe.service_frame(SERVICES_SH.replace(old, new)))
+
+
+  def test_frame_shapes_that_stay_accepted(self):
+    frame = probe.service_frame(SERVICES_SH)
+    ssh = 'run_service background root ssh /usr/sbin/sshd -D'
+    # Other services' lines as AGNOS 21 writes them (services.sh 157, 159, 160 and 170 of f46029dac), one-line
+    # definitions and a multi-line hook of another service with indented `|&` and a group ended by a redirection.
+    for new in ('run_service app comma magic $PYTHON /usr/comma/magic.py',
+                'run_service app comma comma bash -c "tmux new-session -s comma -d /usr/comma/comma.sh && exec sleep infinity"',
+                "run_service app root console setsid agetty -o '-p -- \\u' --keep-baud 115200,57600,38400,9600 ttyMSM0 linux",
+                'run_service background root avahi-daemon /usr/comma/avahi.sh',
+                'function after_ssh { timeout -k 1 1 sudo -u comma tmux kill-session -t comma 2> /dev/null; }\n' + ssh,
+                'function before_oneshots {\n  sleep 2\n\n  # a comment\n# another\n'
+                '  setpriv --reuid=comma /usr/comma/debug.py |& logger -t agnos-debug &\n'
+                '  for i in {0..30}; do\n    [ -n "${x}" ] || break\n  done 2> /dev/null\n}\n' + ssh):
+      with self.subTest(accepted=new):
+        self.assertEqual(probe.service_frame(SERVICES_SH.replace(ssh, new)), frame)
+
+  def test_frame_is_unclear_where_bash_could_run_a_hidden_statement(self):
+    ssh = 'run_service background root ssh /usr/sbin/sshd -D'
+    hook = 'function before_ssh { true; }'
+    for old, new in (
+      # a block that bash closes before the line we would take as its end, then a top-level statement
+      (hook, 'function before_x {\n  true\n} 2> /dev/null\ntouch /tmp/evil\n' + hook),
+      (hook, 'function before_x {\n  true\ntrue; }\ntouch /tmp/evil\n' + hook),
+      (hook, 'function before_x {\n  true; }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  true; }  # closed here\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  true\n  }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\ntouch /tmp/evil\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  if true; then true; fi }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  for i in 1; do true; done }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  case x in x) true ;; esac }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  ( true ) }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  (true)}\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      (hook, 'function before_x {\n  { true; } }\n  touch /tmp/evil\n  function y {\n  true\n}\n' + hook),
+      # a one-line definition closed before its end
+      (hook, 'function before_ssh { true; }; touch /tmp/evil; function before_y { true; }'),
+      (hook, 'function before_ssh { if true; then true; fi }; touch /tmp/evil; function before_y { true; }'),
+      (hook, 'function before_ssh { for i in 1; do true; done }; touch /tmp/evil; function before_y { true; }'),
+      (hook, 'function before_ssh { case x in x) true ;; esac }; touch /tmp/evil; function before_y { true; }'),
+      (hook, 'function before_ssh { (true)}; touch /tmp/evil; function before_y { true; }'),
+      (hook, 'function before_ssh { true }'),
+      # another service's line with a second command, a redirection, a command substitution or a hidden name
+      (ssh, ssh + '; touch /tmp/evil'),
+      (ssh, ssh + ' && touch /tmp/evil'),
+      (ssh, ssh + ' 2>&1'),
+      (ssh, ssh + ' $(touch /tmp/evil)'),
+      (ssh, ssh + ' "$(touch /tmp/evil)"'),
+      (ssh, ssh + ' "`touch /tmp/evil`"'),
+      (ssh, ssh + ' a#b; touch /tmp/evil'),
+      (ssh, 'run_service background root "networkd" /bin/evil\n' + ssh),
+      (ssh, "run_service background root 'ssh' /usr/sbin/sshd -D"),
+      (ssh, 'run_service background root ss\\h /usr/sbin/sshd -D'),
+      (ssh, 'run_service background root ssh /usr/sbin/sshd ";"'),
+    ):
+      with self.subTest(unclear=new):
+        self.assertIsNone(probe.service_frame(SERVICES_SH.replace(old, new)))
+
+  def test_the_real_agnos21_services_sh(self):
+    data = REAL_SERVICES_SH.read_bytes()
+    self.assertEqual(hashlib.sha256(data).hexdigest(), '99e104b38b35a4828fc1bfade3d50236af176973e34447181f8184c8045d4313')
+    text = data.decode()
+    record = json.loads((ROOT / 'scripts/fixtures/agnos21-system-probe-v3.json').read_text())
+    frame = probe.service_frame(text)
+    self.assertEqual(frame, '31eae8a66ed4b141516730fc8d1afdb85429c61a0f013914084a15fa42a3b516')
+    self.assertEqual(frame, record['service_frame_sha256'])
+    self.assertEqual(probe.service_lines(text), record['service_lines'])
+    self.assertEqual({name: hashlib.sha256(line.encode()).hexdigest() for name, line in probe.service_lines(text).items()},
+                     {'networkd': '59876d83c1cdd2e599b32f6ff131abf83263a72865f533afaa0d2cd7b35c9fdf',
+                      'modem': '5ae81058164c5b04920d4b2e49f27583d3bdb41256fecb50e58de18e0b68b700'})
+    # The review's mutations, and the other shapes that could hide a top-level statement: each makes the frame unclear.
+    wifi = 'run_service background root wifi /usr/comma/wifi.sh\n'
+    timesync = 'function after_timesync'
+    for old, new in (
+      (timesync, 'function before_x {\n  true\n} 2> /dev/null\ntouch /tmp/evil\n' + timesync),
+      (timesync, 'function before_x {\n  true\n  true; }\ntouch /tmp/evil\n' + timesync),
+      (wifi, wifi[:-1] + '; touch /tmp/evil\n'),
+      (wifi, wifi[:-1] + ' $(touch /tmp/evil)\n'),
+      (wifi, wifi + 'run_service background root "networkd" /bin/evil\n'),
+      (wifi, wifi[:-1] + ' "`touch /tmp/evil`"\n'),
+      ('  mkdir -p /data/etc/ssh /run/sshd\n', 'touch /tmp/evil\n  mkdir -p /data/etc/ssh /run/sshd\n'),
+      ('hupcl; }\n', 'hupcl; }; touch /tmp/evil; function z { true; }\n'),
+      ('  done 2> /dev/null\n}\n', '  done }\n  touch /tmp/evil\n  function z {\n  true\n}\n'),
+    ):
+      with self.subTest(unclear=new):
+        self.assertEqual(text.count(old), 1)
+        self.assertIsNone(probe.service_frame(text.replace(old, new)))
+
+  def test_the_residual_shapes_of_the_b1_review_are_unclear(self):
+    # Phase B2: shapes the B1 frame still accepted, on the real file. Each must make the frame unclear (None).
+    text = REAL_SERVICES_SH.read_text()
+    wifi = 'run_service background root wifi /usr/comma/wifi.sh\n'
+    networkd = 'run_service background root networkd /usr/bin/python3 -IB /usr/comma/networkd.py\n'
+    timesync = 'function after_timesync'
+    evil = '  touch /tmp/evil\n'
+    for old, new in (
+      # the first three run_service arguments are not literal words
+      (wifi, 'run_service $TIER root wifi /usr/comma/wifi.sh\n'),
+      (wifi, 'run_service background $USER wifi /usr/comma/wifi.sh\n'),
+      (wifi, 'run_service background root wi"fi" /usr/comma/wifi.sh\n'),
+      (wifi, 'run_service back\\ground root wifi /usr/comma/wifi.sh\n'),
+      (wifi, "run_service 'background' root wifi /usr/comma/wifi.sh\n"),
+      (networkd, networkd.replace(' root ', ' "root" ')),
+      # ANSI-C quoting anywhere, also in a comment or a function body
+      (wifi, wifi + "X=$'\\n'\n"),
+      (timesync, "# $'\n" + timesync),
+      ('  local i\n', "  local i=$'a\\'b'\n"),
+      # a byte bash reads differently: non-ASCII, CR, FF (and the other control characters)
+      (timesync, '# caf\xe9\n' + timesync),
+      (wifi, wifi[:-1] + '\r\n'),
+      (timesync, '\f\n' + timesync),
+      (timesync, '\x0b# x\n' + timesync),
+      # a line that starts inside an open quote is no comment: its quote closes and '; }' ends the function
+      (timesync, "function before_x {\n  x='\n# '; }\n" + evil + '}\n' + timesync),
+      (timesync, 'function before_x {\n  x="\n#"; }\n' + evil + '}\n' + timesync),
+      # nor one after a backslash continuation: 'true#; }' ends the function too
+      (timesync, 'function before_x {\n  true\\\n#; }\n' + evil + '}\n' + timesync),
+      # and a '}' line inside an open quote or after a continuation is not the end
+      (timesync, "function before_x {\n  x='\n}\n" + evil + "'\n}\n" + timesync),
+      (timesync, 'function before_x {\n  true \\\n}\n' + evil + '}\n' + timesync),
+    ):
+      with self.subTest(unclear=new):
+        self.assertEqual(text.count(old), 1)
+        self.assertIsNone(probe.service_frame(text.replace(old, new)))
+    # Only spaces and tabs come before a comment; the old test (str.lstrip) also took other whitespace
+    self.assertTrue(probe.comment_or_blank('  \t# x'))
+    for line in ('\x0b# x', '\f# x', '\xa0# x'):
+      self.assertFalse(probe.comment_or_blank(line))
+    self.assertIsNone(probe.block_end(['function f {', "\f# '; }", '  touch /tmp/evil', '}'], 0))
+    # What stays accepted: the five-line perl -e '...' of rsyslog_hangs (lines 95-99), the comment with "kernel's" in
+    # before_magic (line 108) and the trailing comments of before_comma (113-114), all in the real file; a comment line
+    # with a quote in a block, and a multi-line double-quoted string
+    self.assertIn("perl -MSocket -MErrno -e '\n", text)
+    self.assertIn("  # below 0, so the kernel's lowmemorykiller never picks the app\n", text)
+    self.assertEqual(probe.service_frame(text), '31eae8a66ed4b141516730fc8d1afdb85429c61a0f013914084a15fa42a3b516')
+    for new in ("function before_x {\n  # it's fine\n  true\n}\n", 'function before_x {\n  echo "a\n  # b\n  c"\n}\n'):
+      with self.subTest(accepted=new):
+        self.assertIsNotNone(probe.service_frame(text.replace(timesync, new + timesync)))
+
+  def test_the_residual_shapes_of_the_b2_review_are_unclear(self):
+    # Phase B2 correction round 1, on the real file. pipe#1: a ' #' inside '${...}' is no comment for bash, so the
+    # backslash after it continues the line and the '#' line after that closes the function; pipe#2: a here-document
+    # whose delimiter is '#' swallows lines up to a '#' line. Each must make the frame unclear (None).
+    text = REAL_SERVICES_SH.read_text()
+    timesync = 'function after_timesync'
+    evil = '  touch /tmp/evil\n'
+    for old, new in (
+      # the review's six lines (pipe#1)
+      (timesync, 'function before_x {\n  true ${x:- #}\\\n# foo; }\n' + evil + '  : ${x:- #}\\\n}\n' + timesync),
+      # each rule alone: a body line ending in a backslash the scan reads as part of a comment, and a ' #' or a line end
+      # while a '${' is open
+      (timesync, 'function before_x {\n  true # a \\\n# foo; }\n' + evil + '}\n' + timesync),
+      (timesync, 'function before_x {\n  true ${x:- #}\n}\n' + timesync),
+      (timesync, 'function before_x {\n  true "${x:- #\n}"\n}\n' + timesync),
+      (timesync, 'function before_x {\n  true ${x:-\\\n#}; }\n' + evil + '}\n' + timesync),
+      # the review's here-document (pipe#2), and any other '<<' before the generator
+      (timesync, "function before_a { cat <<'#' > /dev/null; }\nfunction before_x {\n#\n" + evil +
+       "  cat <<'#' > /dev/null\n}\n#\n" + timesync),
+      (timesync, 'function before_x {\n  cat <<EOF\nx\nEOF\n}\n' + timesync),
+      (timesync, 'function before_x {\n  cat <<< x\n}\n' + timesync),
+      (timesync, '# a << in a comment\n' + timesync),
+    ):
+      with self.subTest(unclear=new):
+        self.assertEqual(text.count(old), 1)
+        self.assertIsNone(probe.service_frame(text.replace(old, new)))
+    self.assertEqual(probe.quote_scan('  true ${x:- #}'), (probe.UNCLEAR, False))
+    self.assertEqual(probe.quote_scan('  echo ${x:-a \\'), (probe.UNCLEAR, False))
+    self.assertFalse(probe.quotes_closed('x=${y:- #}'))
+    # What stays accepted: closed expansions (also in double quotes, with a quoted '}' or nested), '#' inside a word or
+    # inside one, an escaped '${', a comment after a closed one, and the real file itself
+    for line in ('  [ -n "${x}" ] || break # c', '  echo ${x:-"}"} ${#x} ${x#a} ${a:-${b}}', '  echo \\${x # c',
+                 '  echo "${x:-#}" a#b'):
+      with self.subTest(scan=line):
+        self.assertEqual(probe.quote_scan(line), (None, False))
+    for new in ('function before_x {\n  [ -n "${x}" ] || true  # ${y}\n  echo ${x:-"}"} ${#x}\n}\n',):
+      with self.subTest(accepted=new):
+        self.assertIsNotNone(probe.service_frame(text.replace(timesync, new + timesync)))
+    self.assertEqual(probe.service_frame(text), '31eae8a66ed4b141516730fc8d1afdb85429c61a0f013914084a15fa42a3b516')
+    # Not modelled (a residual, see the B2 report's correction round 1): a new function whose name shadows a command a
+    # frame function calls (function mkdir { ...; }) leaves the frame unchanged; only the frame functions and hooks are
+    # hashed by name
+
+
 class ProbeInspectTests(unittest.TestCase):
-  def test_v2_records_the_stock_modem_helper_and_unit(self):
+  def image(self, tmp, files, links=()):
+    root = Path(tmp) / 'ext4'
+    for name, data in files.items():
+      (root / name).parent.mkdir(parents=True, exist_ok=True)
+      (root / name).write_bytes(data)
+    for name, target in links:
+      (root / name).parent.mkdir(parents=True, exist_ok=True)
+      (root / name).symlink_to(target)
+    debugfs = Path(tmp) / 'debugfs'
+    debugfs.write_text(FAKE_DEBUGFS)
+    debugfs.chmod(0o755)
+    return root, str(debugfs)
+
+  def inspect(self, tmp, root, debugfs):
+    work = Path(tempfile.mkdtemp(dir=tmp))
+    with patch.dict(os.environ, {'FAKE_EXT4': str(root)}):
+      return probe.inspect(Path(tmp) / 'system.raw', work, debugfs)
+
+  def test_v3_runit_image_without_changelog(self):
+    # AGNOS 21: runit, no package changelogs (#798), services.sh starts networkd.py and modem.py, no modem.service.
+    import follow_state
+    with tempfile.TemporaryDirectory() as tmp:
+      files = {'usr/sbin/wpa_supplicant': b'\x7fELF stock', 'usr/comma/modem.py': b'# stock modem\n',
+               'usr/comma/networkd.py': b'# stock networkd\n', 'usr/comma/services.sh': SERVICES_SH.encode(),
+               'etc/runit/1': b'#!/bin/sh\n', 'usr/default/var/lib/dpkg/status': DPKG}
+      root, debugfs = self.image(tmp, files, links=[('sbin/init', 'runit-init')])
+      result = self.inspect(tmp, root, debugfs)
+      sha = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+      self.assertEqual(result, {
+        'stock_wpa_sha256': sha['usr/sbin/wpa_supplicant'], 'dpkg_version': '2:2.10-21ubuntu0.4', 'changelog_head': None,
+        'kernel_modules_present': False, 'stock_modem_sha256': sha['usr/comma/modem.py'], 'modem_service_sha256': None,
+        'init': 'runit', 'wpa_supplicant_unit': False, 'stock_networkd_sha256': sha['usr/comma/networkd.py'],
+        'services_sh_sha256': sha['usr/comma/services.sh'], 'service_lines': SERVICE_LINES,
+        'service_frame_sha256': probe.service_frame(SERVICES_SH), 'probed_by': 'system_probe.py v3'})
+      state = follow_state.load()
+      state['system_probe']['1' * 64] = result
+      follow_state.validate(state)
+      # dpkg's status file at Debian's usual place works too; both places must agree when both exist.
+      (root / 'usr/default/var/lib/dpkg/status').unlink()
+      (root / 'var/lib/dpkg').mkdir(parents=True)
+      (root / 'var/lib/dpkg/status').write_bytes(DPKG)
+      self.assertEqual(self.inspect(tmp, root, debugfs)['dpkg_version'], '2:2.10-21ubuntu0.4')
+      (root / 'usr/default/var/lib/dpkg/status').write_bytes(DPKG.replace(b'0.4', b'0.5'))
+      with self.assertRaises(ValueError):
+        self.inspect(tmp, root, debugfs)
+      (root / 'usr/default/var/lib/dpkg/status').unlink()
+      (root / 'var/lib/dpkg/status').unlink()
+      with self.assertRaises(ValueError):
+        self.inspect(tmp, root, debugfs)
+      (root / 'var/lib/dpkg/status').write_bytes(DPKG)
+      # Both or neither init system: unknown. A frame it cannot find exactly once: null.
+      (root / 'usr/lib/systemd').mkdir(parents=True)
+      (root / 'usr/lib/systemd/systemd').write_bytes(b'\x7fELF systemd')
+      self.assertEqual(self.inspect(tmp, root, debugfs)['init'], 'unknown')
+      (root / 'usr/lib/systemd/systemd').unlink()
+      (root / 'etc/runit/1').unlink()
+      self.assertEqual(self.inspect(tmp, root, debugfs)['init'], 'unknown')
+      (root / 'usr/comma/services.sh').write_bytes(SERVICES_SH.replace('function hook {', 'hook() {').encode())
+      result = self.inspect(tmp, root, debugfs)
+      self.assertIsNone(result['service_frame_sha256'])
+      self.assertEqual(result['service_lines'], SERVICE_LINES)
+      (root / 'usr/comma/services.sh').unlink()
+      result = self.inspect(tmp, root, debugfs)
+      self.assertEqual((result['services_sh_sha256'], result['service_lines'], result['service_frame_sha256']), (None, None, None))
+      state['system_probe']['1' * 64] = result
+      follow_state.validate(state)
+
+  def test_v3_records_the_stock_modem_helper_and_unit(self):
     import gzip
     import follow_state
     with tempfile.TemporaryDirectory() as tmp:
       root = Path(tmp) / 'ext4'
       files = {'usr/sbin/wpa_supplicant': b'\x7fELF stock', 'usr/comma/modem.py': b'# stock modem\n',
                'usr/lib/systemd/system/modem.service': b'[Service]\nUser=comma\n',
+               'usr/lib/systemd/systemd': b'\x7fELF systemd',
                'usr/default/var/lib/dpkg/status': b'Package: wpasupplicant\nVersion: 2:2.10-21ubuntu0.4\n\n',
                'usr/share/doc/wpasupplicant/changelog.Debian.gz':
                  gzip.compress(b'wpa (2:2.10-21ubuntu0.4) noble; urgency=medium\n')}
       for name, data in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(data)
+      # AGNOS 20.x links wpa_supplicant.service into /usr/lib/systemd/system.
+      (root / 'usr/lib/systemd/system/wpa_supplicant.service').symlink_to('wpa_supplicant@.service')
       debugfs = Path(tmp) / 'debugfs'
       debugfs.write_text(FAKE_DEBUGFS)
       debugfs.chmod(0o755)
@@ -122,7 +503,11 @@ class ProbeInspectTests(unittest.TestCase):
         work = Path(tmp) / 'work'
         work.mkdir()
         result = probe.inspect(Path(tmp) / 'system.raw', work, str(debugfs))
-        self.assertEqual(result['probed_by'], 'system_probe.py v2')
+        self.assertEqual(result['probed_by'], 'system_probe.py v3')
+        self.assertEqual((result['init'], result['wpa_supplicant_unit'], result['changelog_head']),
+                         ('systemd', True, 'wpa (2:2.10-21ubuntu0.4) noble; urgency=medium'))
+        self.assertEqual([result[key] for key in ('stock_networkd_sha256', 'services_sh_sha256', 'service_lines',
+                                                  'service_frame_sha256')], [None] * 4)
         self.assertEqual(result['stock_modem_sha256'], hashlib.sha256(files['usr/comma/modem.py']).hexdigest())
         self.assertEqual(result['modem_service_sha256'], hashlib.sha256(files['usr/lib/systemd/system/modem.service']).hexdigest())
         state = follow_state.load()

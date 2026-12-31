@@ -97,7 +97,11 @@ what the launcher and `updated.py` rely on is unchanged: the
 imports and their arguments, and that `--verify` and `--swap` swap only
 to a slot that passes the manifest check. `pins.py` accepts the same blobs
 for a `derived` pin and carries them over, with the upstream's blob as
-`agnos_py_blob`. Kernel follow's K0 accepts the newest pin's blobs; an
+`agnos_py_blob`. Kernel follow's K0 (`kernel_follow.expected_agnos_blobs`) accepts the
+blobs of the pin with the highest `wpa3.sae` tag number; on a tie `max()` keeps the
+first in `agnos/pins.json` order. 20.7 and 20.8 share `wpa3.sae=8` and 20.7 comes
+first, so K0 accepts only 20.7's `124f74ef…` today, not 20.8's reviewed
+`129a98e7…`; a live AGNOS 21 pin (`wpa3.sae=9`) would be read alone. An
 automatic pin records only the blob it was built for. WPA3-Inputs hashes the pin
 without this list, so adding a reviewed blob never rebuilds a published commit.
 G3's failure message for any other blob is unchanged.
@@ -138,6 +142,18 @@ The launcher still counts each attempt before running `agnos.py`, so the limit
 of 3 holds. This adds a path to the flashing flow but keeps what the launcher
 and `updated.py` rely on. The review used the diff and a file-backed simulation
 of both blobs. It did not include a device test.
+
+The AGNOS 21 candidate (`follow/candidates/agnos-21-runit.json`) lists `8e6ec11970320359a0c2de1902114ad5a4b3d053`
+as reviewed and records `49dde6cc39e443d63183e540a405e787e09c6798` as its `agnos_py_blob`, both reviewed on
+2026-12-31. `49dde6cc…` is what comma's `nightly` (271fb794f) and `nightly-chestnut` (9b82c6cd6) carry (openpilot
+#39815): `124f74ef…` plus one change in the download class. A new `Uncompressed` class passes data through, and the
+stream uses the xz decoder only when the URL contains `.xz`, otherwise it writes the file as served; every byte still
+goes through the SHA-256. `8e6ec119…` is #39779's rebuilt head (`b9d5f5f34`, still open): `129a98e7…` plus the same
+change, so it is not a successor of `49dde6cc…` the other way round (`49dde6cc…` has no `flash_and_swap`). The
+arguments, the exit codes, the functions `updated.py` imports and the swap only after the manifest check are
+unchanged in both. Every URL of the AGNOS 21 manifest and every boot URL the fork can pin contains `.img.xz`, so the
+new branch is not taken today; a manifest without `.xz` could not be installed by a device still running
+`124f74ef…` or `129a98e7…`. The review used the diffs, an AST comparison and a file-backed simulation, not a device.
 
 openpilot #39485 (2026-11-28) removed the device permission lines (`chgrp` and
 `chmod` of the GPU and `/dev/snd` nodes) from `agnos_init`, so no launcher
@@ -187,10 +203,11 @@ fails in `wpa_supplicant -B` or the daemon dies three times within 60 s, network
 lazily and goes on with the stock binary. Once the bind is gone and the stock binary has answered
 for 30 s, networkd appends `<sha256> networkd` to `/data/wpa3_supplicant_failed`; three such
 records stop the launcher's override. If Wi-Fi fails with the stock binary too before that (an
-outage, say), nothing is recorded and the bind stays off until the next boot. No networkd tree is
-published, so this form hashes `compose.py` live; the next commit that changes `compose.py` must
-freeze that digest first. The same change froze the APN-auth helper selection at f3267bea8's
-`d39f5c11…` (`HELPER_COMPOSE_SHA256`).
+outage, say), nothing is recorded and the bind stays off until the next boot. This form's
+composer digest is frozen at the compose.py that composed `a3acfa9ed` for 9d2c41b2f, `cfad04b0…`
+(`NETWORKD_COMPOSE_SHA256`); it was hashed live until the AGNOS 21 hold changed `compose.py`.
+The networkd change froze the APN-auth helper selection at f3267bea8's `d39f5c11…`
+(`HELPER_COMPOSE_SHA256`).
 
 ## Tethering patch forms
 
@@ -213,6 +230,8 @@ without those lines, on an older AGNOS, or with a tethering form that also appli
 WPA3-Inputs then records `"tether": "apply", "tether_patch": "networkd"`, G5 prints
 `tethering patch not needed (networkd adds the NAT rule)`, the trailer is
 `WPA3-Tethering-Patch: not needed (networkd adds the NAT rule)`, and `TETHER_ALLOWED` is not added.
+This is for systemd pins: with a runit pin the pin's AGNOS networkd override decides, even on a tree that has
+`networkd.py` (see the AGNOS 21 section).
 
 #39339 runs `set_tethering_active` on WifiManager's one request thread. It also
 replaced the `time.sleep(5)` before `sysctl net.ipv4.ip_forward=0` with
@@ -566,3 +585,340 @@ check never sees a change. Its status is `/dev/shm/wpa3_apn_auth` (enums, boolea
 never reach argv, logs, `/run`, `/dev/shm` or `/data` outside the store. `scripts/test_apn_helper.py` (fake
 modem on a pty, fake clock and lock) and `scripts/test_wpa3_apn_helper.sh` (launcher with stubs) are offline only;
 they do not establish device behaviour.
+
+## AGNOS 21 (runit): the released image, Wi-Fi first
+
+comma moved `nightly` (271fb794f) and `nightly-chestnut` (9b82c6cd6) to AGNOS 21 on 2026-12-31: system `d47194b1…`
+(hash `c6845c51…`, agnos-builder `b96a418af`), comma's boot `debb1525…` (kernel `32f54e70`, the agnos-kernel-sdm845
+submodule of agnos-builder `b96a418af`: IPA off, SELinux and Smack off), `agnos.py` `49dde6cc…`. The three sections
+after this one describe the mechanisms on the first AGNOS 21 image (`61269e0a…`, agnos-builder `f46029dac`); they hold
+here unless this section says otherwise.
+
+- The v3 probe of `d47194b1…` (`scripts/fixtures/agnos21-system-probe-v3-d47194b1.json`) equals the one of
+  `e78b911a…` (#39739 at fa21ef620, agnos-builder `c0cc69819`) except `hash`, `hash_raw` and `services_sh_sha256`
+  (`dcb0bf4b…`): stock `networkd.py` `67609fc7…`, `modem.py` `6c999eac…` and `wpa_supplicant` `b0f1c8ee…`, the
+  networkd and modem `run_service` lines (now `services.sh` lines 199 and 201, before 200 and 202) and the frame
+  `59a9372e…` are unchanged. The files are checked against agnos-builder `b96a418af` by Git blob (`networkd.py`
+  `18513d74…`, `modem.py` `aae4416a…`, `services.sh` `16bdc8b9…`, `etc/iptables/rules.v4` `067b233f…`); `services.sh`
+  and `rules.v4` are in `scripts/fixtures/agnos-builder-b96a418af/`, and the openpilot files the fork patches in
+  `scripts/fixtures/openpilot-271fb794f/` and `-9b82c6cd6/` (the launcher files are fa21ef620's).
+- `/etc/runit/3` (`49bb288e…`, the same since `e78b911a…`) runs `sv -w 2 stop timesync`, `sv -w 4 stop param_watcher
+  networkd`, `sv down /etc/service/*`, waits up to 9 s for the finishes, then `kill -TERM -1` and `kill -KILL -1`; it
+  has no force-stop. Both finish wrappers already leave an exit while runsv wants the service down uncounted, so only
+  the launcher comments changed.
+- `services.sh`'s `finish` runs `kill_all`, the `after_` hook and then its `exited: code …, signal …` line last, because
+  that line blocks if the log hangs. The finish wrappers of `launcher-wpa3-runit.patch` and
+  `launcher-modem-runit.patch` now collect their own lines (`wpa3_lines=$(… 2>&1)`) and print them from an `EXIT`
+  trap after the stock finish line, so a hung log cannot hold `kill_all` either (the shell tests check the order:
+  `exited:` first, the WPA3 lines last).
+- networkd: the override is the one made for `e78b911a…`, unchanged:
+  `userspace/networkd/agnos-21-c0cc69819/networkd.py` (`8b923714…`) is exactly
+  `follow/reference/agnos21-c0cc69819/networkd.py` (`67609fc7…`) plus `networkd.patch` (18 hunks). The fork lines are
+  those of the first override except two where stock changed under them (the `wpa_supplicant` comment, `id_str` from
+  `get_metered`); the `stop_hotspot()` call in `reset()` went with stock's `stop_hotspot()`.
+  `scripts/test_agnos21_c0cc69819.py` checks it. Forcing a restart in a revert stays closed as no.
+- UI: openpilot #39739 removed `openpilot/system/networkd.py`; `wifi_manager.py` (`87ead24b…`) only talks to
+  `/run/networkd/socket`, so `ui-wpa3-networkd.patch` and its marker form no longer apply. Upstream's
+  `get_security_type` calls a WPA3-only network unsupported and both UIs disable such rows, so the override's SAE alone
+  is not enough. `ui-wpa3-agnos-networkd.patch` is the WifiManager half of `ui-wpa3-networkd.patch` with the marker
+  form folded in: a WPA3-only scan result is `WPA3` only when networkd's state carries `"wpa3_sae": true`, the scan
+  has a WPA3-only network and `wpa_supplicant` answers `GET_CAPABILITY auth_alg` with `SAE` on
+  `/run/wpa_supplicant/wlan0` (`GROUP=netdev`; agnos-builder's `base_setup.sh` puts user comma in `netdev`). A real
+  answer is kept for 60 s, a failed one is asked again. Mixed WPA2/WPA3 networks stay WPA. It adds
+  `openpilot/system/tests/test_wifi_manager_wpa3.py`, which needs only the standard library and no
+  `openpilot.system.networkd`; `scripts/test_agnos21_final.py` runs it on both trees and checks that its SAE rules are
+  the override's. `compose.py` selects it only for a runit pin on a tree without `openpilot/system/networkd.py`
+  (`runit_ui_form`); a systemd pin with it fails G5, and `check_runit_bundle` takes it off in reverse like the
+  marker form. Exactly one UI form applies to each tree: the old forms do not apply to 271fb794f or 9b82c6cd6, and
+  the new one applies to none of the published trees.
+- Tethering: with a runit pin, a tree takes no tethering patch only when the pin is a manual (`pinned`) pin and its
+  networkd override has the reviewed hotspot lines (`HOTSPOT_IP`, `IP_FORWARD` and `start_hotspot`'s address and
+  forwarding block, `compose.AGNOS_NETWORKD_NAT_LINES` and `_BLOCK`): `WPA3-Tethering-Patch: not needed (AGNOS networkd
+  and its iptables rules add the NAT)`, `"tether_patch": "agnos-networkd"` in `WPA3-Inputs`. A tethering patch that
+  applies, or an override without those lines, holds. The pin decides also on a tree that still has
+  `openpilot/system/networkd.py`, which a runit image does not run, so the first candidate's override (`807c411d…`,
+  which adds its own iptables rules) holds with `--tether apply`. A derived runit pin holds too:
+  `/etc/iptables/rules.v4` and `boot.sh` are not probed, so it needs a manual pin. The MASQUERADE rule is in AGNOS's `/etc/iptables/rules.v4`
+  (`-A POSTROUTING ! -o wlan0 -s 192.168.43.0/24 ! -d 192.168.43.0/24 -j MASQUERADE`); `d47194b1…`'s file differs from
+  `e78b911a…`'s only by the removed `*security` table (SELinux off), which does not touch NAT or forwarding. The probe
+  and the pin do not record `rules.v4`; the fixture test pins its content.
+- Modem: owner decision D3, Wi-Fi first. The candidate pins `{"override": "none", …}` with stock `6c999eac…`: no
+  `wpa3/modem.py`, no APN-auth UI (`G5: SKIP: APN-auth UI left out: AGNOS 21 pins no modem override`), no modem
+  launcher, `WPA3-APN-Patch: off (AGNOS 21 pins no modem override)`. Re-authoring the modem override on `6c999eac…` is
+  the next step; the APN-auth rows come back with it. Until then, credentials stored earlier may stay in the modem and
+  in `/data/apn_auth/settings.json` and may still be used, and on AGNOS 21 they cannot be changed or turned off from the
+  UI. The README tells anyone who wants authentication off to turn it off and delete the credentials on the AGNOS 20.8
+  build before the update. The modem's behaviour on AGNOS 21 is not tested.
+- Pin: `follow/candidates/agnos-21-runit.json` (`wpa3.sae=9`, `agnos-21-wpa3.9` planned; see its README). Its boot is
+  the WPA3 boot built 2027-01-01 for `32f54e70` with the two reviewed kernel patches; the pin is not in
+  `agnos/pins.json`. Before that build the boot was a placeholder. A pin with every boot hash `0` × 64 still holds in
+  `pins.py` and in `compose.load_pin` with `the WPA3 boot is a placeholder (not built yet)`, which
+  `test_agnos21_final.placeholder_pin()` keeps covered; `validate_pin` does not refuse such a pin, so the follow state
+  still validates with it. `scripts/fixtures/agnos-21-wpa3.9-fixture-boot.json` is the same pin with a test-only boot,
+  for `rerun_offline.py` and the tests. A manual pin whose system is not the one upstream's manifest ships (the first
+  candidate on `d47194b1…`) now holds in `pins.py` with `a manual pin for that system is needed`, instead of waiting
+  for a probe of the pinned system.
+- `rerun_offline.py` copies the upstream repository's `shallow` file into its scratch repository, so a depth-1 fetch
+  of the upstream commit is enough.
+
+Offline check (2026-12-31): with the fixture-boot pin and the probe above, 271fb794f on `nightly` and 9b82c6cd6 on
+`nightly-chestnut` end in `=> would publish` in every follow mode, and the composed trees change only the launcher
+files, `agnos.json` (plus `agnos.stock.json`), `updated.py`, `wifi_manager.py`, the new test and `wpa3/networkd.py`,
+`wpa3/wpa_supplicant` and its copyright file. Rerun on 2027-01-01 with the candidate and its built boot: the same
+verdict in every mode (G4 skipped offline), the trees change the same 10 paths, and only `launch_env.sh` and
+`agnos.json` differ from the fixture-boot trees. A real publish fails G4 until the release `agnos-21-wpa3.9` holds the
+boot asset. Nothing was run on a device.
+
+## AGNOS 21 (runit): deliberate hold
+
+AGNOS 21 (agnos-builder `f46029dac`, system `61269e0a…`) boots with runit: `/sbin/init` is runit-init, there is
+no `/usr/lib/systemd`, no `systemctl` and no `modem.service`, and `/usr/comma/services.sh` starts comma's own
+`/usr/comma/networkd.py` and `modem.py` (`run_service background root networkd …`, `run_service background comma
+modem …`). Every launcher form the composer has today is written for systemd (units, drop-ins, `systemctl`), so
+none of the fork's overrides could activate on it. The fork holds every tree on AGNOS 21 until runit forms and an
+AGNOS networkd override exist; it never publishes a build without the SAE change.
+
+`system_probe.py` v3 adds `init` (`systemd` when `/usr/lib/systemd/systemd` is a file, `runit` when
+`/etc/runit/1` and `services.sh` are, else `unknown`), `wpa_supplicant_unit`, `stock_networkd_sha256`,
+`services_sh_sha256`, `service_lines` (the one `run_service` line of networkd and of modem, null when not exactly
+one) and `service_frame_sha256`. The frame hashes the dispatch line, the functions on a service's path
+(`run_service`, `run`, `finish`, `log`, `hook`, `enter_background`, `kill_all`), the networkd and modem
+`before_`/`after_` hooks or their absence, every other top-level statement before the generator in order, and the
+generator block from `mkdir -p /run/service` to the end. Of the top level, blank and comment lines, function
+definitions and other services' `run_service` lines are left out; the networkd and modem `run_service` lines stay as
+markers without their text (the pin records that), so a statement that moves across them changes the frame. The frame
+is null when any part is not found exactly once, or when a top-level line continues with a backslash, leaves a quote
+open, defines a function in another form or is a `run_service` line in another shape (indented, in a block). It is
+null too where bash could run a statement the frame would skip: a multi-line function whose block has a column-0 line
+other than its closing `}` and comments (`} 2> /dev/null`, `cmd; }`, a statement), or a `}` word in an indented
+line (after a blank, `;`, `&` or `)`: `cmd; }`, `fi }`, `done }`, `(cmd)}`); a one-line definition with such a `}`
+before its end or without `; }` at its end; another service's `run_service`
+line with an unquoted control operator (shlex), `$(` or a backtick anywhere, or a service name that is quoted or not
+`[A-Za-z0-9_.-]`. AGNOS 21's own file (`scripts/fixtures/agnos-builder-f46029dac/services.sh`) passes unchanged. The top
+level came into the frame within v3, before any v3 record was stored, so `probed_by` stays `system_probe.py v3`; a
+frame from the earlier v3 code can only mismatch, and that holds. AGNOS 21 deleted the package changelogs, so `changelog_head` may be
+null in a v3 record and the version comes from dpkg's status file (`/usr/default/var/lib/dpkg/status` or
+`/var/lib/dpkg/status`; both must agree when both exist). v1 and v2 records stay valid. The v3 record of the
+AGNOS 21 image is `scripts/fixtures/agnos21-system-probe-v3.json`.
+
+Pins name the init system they were reviewed for in `init`. A pin without it means systemd; only pins up to
+AGNOS 20.8 (all existing pins) may leave it implied, and it is never added to them or to derived pins, so no
+`WPA3-Inputs` changes. A runit pin also records `service_frame_sha256`, its `modem` block names
+`service_line_sha256` (the SHA-256 of the modem `run_service` line) instead of `service_sha256`, and it may carry
+`networkd`: `{path, sha256, stock_sha256, patch, service_line_sha256}` or `{"override": "none", stock_sha256}`.
+`LAUNCHER_INIT` registers every launcher form for systemd, except `launcher-wpa3-runit.patch` and the modem form
+stacked on it, `launcher-modem-runit.patch` (runit, below). A runit modem override also names its `patch`:
+`{path, sha256, stock_sha256, patch, service_line_sha256}`.
+
+`pins.py` calls `check_activation_probe` for every candidate base, before the modem block is compared and also
+for a base without one: a probe showing another init system holds in every follow mode with
+`AGNOS 21 runs runit; base pin 20.8 was reviewed for systemd: the overrides cannot activate, a manual pin is needed`.
+For AGNOS after 20.8 a missing probe requests one (`state`/`on`) or holds (`off`/`dryrun`), and a v1/v2 record
+holds. G10 (after G9) repeats the check on the tree that would publish, see the README; for a runit pin it also
+requires the `networkd` override and the probed stock `networkd.py`, service lines and frame, and the composed
+runit bundle (next section).
+
+## AGNOS 21 (runit): the fork's networkd
+
+On runit AGNOS runs `/usr/comma/networkd.py` as root (`services.sh` line 166); openpilot no longer starts its own
+networkd (ea07984c1 removed it from `launch_chffrplus.sh`). The fork carries SAE there by binding its own copy over
+that file, and keeps binding its `wpa_supplicant` over `/usr/sbin/wpa_supplicant`.
+
+- `follow/reference/agnos21/networkd.py` is the reviewed stock file (`52422cbb…`, agnos-builder `f46029dac`).
+  `userspace/networkd/agnos-21/networkd.patch` carries all 17 networkd.py hunks of `patches/ui-wpa3-networkd.patch`
+  (hunk 17 re-diffed) plus two runit changes: networkd writes `/run/wpa3/supplicant_fallback` (the digest) when it
+  went back to the stock `wpa_supplicant`, so a later launcher run in that boot does not bind the binary again; and
+  `publish()` adds `"wpa3_sae": true` to the state it sends on `/run/networkd/socket`, the fork marker.
+  `userspace/networkd/agnos-21/networkd.py` (`807c411d…`) is exactly reference + patch.
+- A runit pin's `networkd` block names them. `compose.py` checks the file against the pin, against reference +
+  patch (applied in a scratch repository), against a stdlib import allowlist, for the SAE lines and the marker line,
+  and writes it as `wpa3/networkd.py` (100644) only for runit pins. A runit pin without a networkd override is
+  refused (G10, `compose.py`): no degraded build. Inputs of runit trees hash the live `compose.py` and add
+  `ui-wpa3-networkd-marker.patch` to `patches`; freeze that digest (`RUNIT_COMPOSE_SHA256`) at the next composer
+  change after the first runit build. With `"override": "none"` for modem, no modem launcher or APN-auth UI ships;
+  a modem override is the next section.
+- `launcher-wpa3-runit.patch` is the launcher form for runit pins (G3 selects by the pin's `init`). It fills
+  `WPA3_INIT=runit`, `WPA3_NETWORKD_OVERRIDES` (rows `stock sha256:wpa3/file:override sha256:service line sha256`,
+  one row now) and `WPA3_SUPPLICANT_SHA256`. In `agnos_init`, after `abctl --set_success` and before the AGNOS
+  update check (a WPA3-only network needs the fork's networkd for the download too), `wpa3_networkd_override` runs
+  only when PID 1 is runit (`/proc/1/comm`, `/run/service`, no `/run/systemd/system`). It requires the stock hash
+  in the table, the override's hash, the probed networkd service line and a stock (or its own) finish script; copies
+  the override (and the fork binary when it may be bound) to `/run/wpa3` as root and checks them; compiles the copy;
+  installs a finish wrapper; when networkd is up, writes the one-shot restart token `/run/wpa3/networkd.restart-token`
+  (root, the PID before the restart) so that the finish wrapper does not count the exit of the stock process its own
+  restart ends; binds; `sv restart networkd`; and watches networkd for 20 s: the first PID that is not
+  the one before the restart, then networkd's state on one socket connection held until the first message or the end
+  of the window (networkd answers a new client one step later, and a step waits for `wpa_supplicant`), then the same
+  PID, `/proc/PID/cmdline` naming `/usr/comma/networkd.py` and the override still bound over it, then the running
+  `wpa_supplicant` against the file read through the bind at `/usr/sbin/wpa_supplicant`. The token goes when the new
+  PID shows (its finish has run: runsv starts `run` only after `finish`), on a failed bind, after a revert's unbind,
+  at the end of the run, and at a later run's check (a token left by a run that ended early).
+- Outcomes. Records and checks always name what is bound in this boot (read through the bind targets, never this
+  tree's pins or the `/run/wpa3` copies). One `start` record or three records of any kind refuse a hash.
+  - The fork's state came: `active <sha> fork|fallback|unbound|no-wlan|not-running`. No `wpa_supplicant` at the end
+    (Wi-Fi down or slow), or `supplicant_fallback` written by networkd within the window, records nothing.
+  - networkd itself failed (not up at the end, another PID, not networkd.py, or the override no longer bound over it):
+    both unbound, `<override> start` in `/data/wpa3_networkd_failed`, `inactive networkd-start`.
+  - The new process sent no state (`no-state`), a state without the marker (`no-marker`), or `sv restart` left the
+    old PID (`no-restart`, never reported active): both unbound, `<override> <reason>`, `inactive <reason>`. These
+    count toward the three, so an override that hangs on a slow Wi-Fi start is not refused for good after one boot.
+  - A running `wpa_supplicant` is not the bound file and networkd did not go back to stock: both unbound,
+    `<bound binary> bind` in `/data/wpa3_supplicant_failed`, `inactive supplicant-bind`.
+  - Every revert restarts networkd once more and holds for the boot: a later launcher run neither binds nor restarts.
+  - One owner per failure: the launcher's revert and the finish wrapper's both make `/run/wpa3/networkd.revert` first,
+    and only the one that made it records. When the wrapper got there first, the launcher only says so (no record, no
+    restart: runsv starts stock itself).
+  - That claim is also the latch of the boot, read before anything else: a later launcher run that finds it binds
+    nothing and restarts nothing; a bind still there (an unmount that failed, or a run stopped between its claim and
+    its unbind) goes with `umount -l` and no record; and the state stays the held `inactive <reason>`, or becomes
+    `inactive service-failure` when it is missing or anything else. The state alone holds the boot only when the claim
+    could not be made (no `/run/wpa3`).
+  - Every `active …` state is written only while the override is still bound over `networkd.py` (that bind only:
+    networkd may have put the stock `wpa_supplicant` back itself, which stays `active <sha> unbound` or `fallback`)
+    and no revert is claimed, both checked right before the write, and the claim again right after it; a claim seen
+    then leaves the wrapper's state. An override no longer bound there, with nothing claimed, fails the check after
+    all (`start`, or `check` in check mode).
+- A later launcher run in the same boot (an overlay update or a restarted session) restarts nothing. If the files bound
+  now are the ones this tree pins, it checks them the same way without the restart; without a state in the window it
+  keeps them as `active <sha> unverified`, and with a state that lacks the marker as `active <sha> no-marker` (no
+  record either: only a restart this run made is judged by the marker). If the process check fails (not up at the end,
+  another PID, not networkd.py, the override no longer bound) while runsv wants networkd down (`sv down`: byte 17 of
+  `supervise/status`, read as root, is `d`), it keeps the binds as `active <sha> down`, records nothing and holds
+  nothing for the boot; when runsv wants it up, or that byte cannot be read, both unbound, `<override> check`,
+  `inactive check`, a plain `sv restart`, held for the boot (`check` counts toward the three). If this tree pins
+  another override or another `wpa_supplicant`, it changes nothing and writes
+  `active previous-pins <bound override> <bound binary|unbound>`.
+- The other states are `inactive <reason>` before any change (off, retry-limit, stock-hash, hash-error,
+  override-hash, service-line, finish-unknown, copy, compile, finish-install, bind) and `restore-failed`. The finish
+  wrapper (runsv runs it as root after every exit, finish arguments `<code> <signal>`, code `-1` when killed):
+  - consumes the restart token if there is one, and then counts nothing, however the process ended;
+  - keeps a clean exit and `sv restart` / `sv down` (`0/0`, `-1/15`);
+  - does not count an exit while runsv wants networkd down: `sv down`, `sv force-stop`, or runit's stage 3, whose
+    `/etc/runit/3` (system `61269e0a…`, sha `31aa9da3…`) runs `sv -w 2 force-stop networkd` and so KILLs it after
+    2 s (from system `e78b911a…` on, sha `49bb288e…`: `sv -w 4 stop param_watcher networkd`, then `sv down` for
+    every service, up to 9 s for the finishes, then `kill -TERM -1` and `kill -KILL -1`; no force-stop);
+    when `supervise/status` cannot be read as 20 bytes with `u` or `d` at byte 17, only an exit while runit's
+    stage 3 runs (a `/bin/bash /etc/runit/3` process whose parent is PID 1) is not counted;
+  - after any other exit while the override is bound (in mountinfo, with the override's hash read through the bind)
+    and runsv wants it up, claims the revert, unbinds both, records
+    `<sha> exit:<code>/<signal>`, writes `inactive service-failure` and leaves stock for the rest of the boot; when
+    the revert is claimed already (the launcher is reverting, or a revert left it bound), it unbinds both and records
+    nothing;
+  - then runs the stock finish line, always.
+  `/data/wpa3_networkd_off` stops activation at the next launch; an active override stays until reboot.
+- `ui-wpa3-networkd-marker.patch` is stacked on `ui-wpa3-networkd.patch` for runit pins: the UI offers WPA3-only
+  networks only while networkd's state carries the marker. Without it the UI would offer them under stock networkd,
+  which joins with WPA-PSK only (`scripts/test_agnos21_runit.py` shows this). Mixed WPA2/WPA3 and hidden networks stay
+  WPA-PSK; keyfiles stay readable by stock networkd.
+- `follow/candidates/agnos-21-runit.json` is the candidate pin; it is not live (see `follow/candidates/README.md`).
+  Automatic pins for AGNOS after 20.8 take `init` from the system's v3 probe; a runit image, or one without a v3
+  record, holds in `follow_publish.py` before any tag is reserved, and `validate_pin` refuses an automatic runit pin.
+
+`follow/rerun_offline.py` reruns the publish pipeline offline (pins.py, compose.py --inputs-only, gates.py
+--skip-download, compose.py) on one upstream commit for chosen branches and follow modes, with a scratch copy of
+this tree whose follow state holds a given probe. It writes only under `--out` and pushes nothing; pins.py still
+downloads the boot images it compares (SHA-256 checked, cached in `--out/boot-cache`):
+
+    python3.12 follow/rerun_offline.py --repo <git dir with the upstream commit> \
+      --upstream ea07984c13d62653f6418a26e4f2a0d2bba0ad0d \
+      --probe scripts/fixtures/agnos21-system-probe-v3.json \
+      --branch nightly --branch nightly-chestnut --out <empty scratch dir>
+
+`--pin FILE` adds candidate manual pins (`{"VERSION": {pin}}`) to the scratch copy's `agnos/pins.json` first; it
+refuses a version that is already pinned. With `--pin scripts/fixtures/agnos-21-runit-61269e0a.json` (that first candidate, now a test fixture), ea07984c1 now
+holds at G5 on nightly and nightly-chestnut in every mode (their `--tether apply`: that pin's networkd override adds its
+own iptables rules, not the reviewed AGNOS NAT lines); without it, it holds at pins.py. A run reads `=> would publish`
+only when pins.py, gates.py and compose.py return 0 and compose.py's WPA3-Inputs equal `--inputs-only`'s; else
+`HOLD (pins.py)`, `WAIT (follow state)`, `HOLD (gate)`, `HOLD (compose)` or `HOLD (inputs)`. The tool exits 0
+whenever every run was carried out, whatever the verdicts (`--help`).
+
+## AGNOS 21 (runit): the fork's modem.py
+
+On runit AGNOS runs `/usr/comma/modem.py` as user comma (`services.sh` line 168: `run_service background comma modem
+/usr/bin/python3 -u /usr/comma/modem.py`), in the `background/modem` cgroup together with the pppd it starts through
+sudo. The fork carries APN authentication (PAP/CHAP) there by binding its own copy over that file, next to the networkd
+override.
+
+- `follow/reference/agnos21/modem.py` is the reviewed stock file (`0e1746c2…`, agnos-builder `f46029dac`; the v3
+  probe of system `61269e0a…` records the same hash). `userspace/modem/agnos-21/modem.patch` is the fork's 20.6 change
+  (`userspace/modem/agnos-20.6/modem.py` against `follow/reference/agnos20.6/modem.py`, 17 hunks) with no line added,
+  removed or changed; hunks 2, 3 and 16 are re-diffed for their context only. What 20.6's stock had and 21's has not
+  went with stock: `resolvectl` and `maybe_install_dns` (with its session kill on a DNS failure), the ModemManager
+  mask and stop through `systemctl`, and pppd's `usepeerdns`; 21's `install_dns` writes `/dev/shm/modem.dns` for
+  networkd. `stop()` and the SIGTERM handler are stock 21's. `userspace/modem/agnos-21/modem.py` (`ff4c9fc4…`) is
+  exactly reference + patch. `scripts/test_modem_agnos21.py` checks that the fork's change and the stock 20.6 -> 21
+  change are each unchanged in it, and runs the 20.x modem tests (APN store reader, secret boundary, AT after the port
+  sync, AT-lock wait) on it.
+- A runit pin's `modem` override block names them: `{path, sha256, stock_sha256, patch, service_line_sha256}`.
+  `compose.py` checks the file against the pin, against reference + patch (applied in a scratch repository), against
+  the stdlib import allowlist (the 20.x list plus `pathlib`, for runit only) and for the `fork_apn_auth` marker line.
+  With `--apn auto` it writes the file as `wpa3/modem.py` (100644), applies the APN UI (G5 picks the form as for 20.x;
+  ea07984c1 takes `apn-auth-nightly-agnos20-nb.patch`) and `launcher-modem-runit.patch`, stacked on
+  `launcher-wpa3-runit.patch`, and fills `WPA3_MODEM_STOCK_SHA256`, `WPA3_MODEM_SERVICE_LINE_SHA256` and
+  `WPA3_MODEM_SHA256`; inputs add `launcher-modem-runit.patch` to `patches`. G9 checks the whole bundle
+  (`check_modem_bundle`; `check_runit_bundle` takes the modem form off before its own check, so any other change to it
+  fails). G10 compares the probed stock `modem.py` and modem service line with the pin's, on the pinned path too. With
+  `"override": "none"`, or `--apn off`, none of it ships.
+- In `agnos_init`, right after `wpa3_networkd_override` and before the AGNOS update check (with PAP/CHAP the download
+  may need cellular), `wpa3_modem_override` runs when `WPA3_INIT` is runit, the modem values are filled and PID 1 is
+  runit; otherwise it returns at once and writes no state. It requires, in order: both files (`missing-file`), their
+  hashes (`hash-error`), stock `/usr/comma/modem.py` (`stock-hash`), no `/data/wpa3_modem_off` (`off`), a hash
+  not refused (`retry-limit`), the override's hash (`override-hash`), exactly one modem `run_service` line with the
+  pinned hash (`service-line`) and a stock (or its own) finish script (`finish-unknown`). It copies the override to
+  `/run/wpa3/modem.py` as root and checks the copy (`copy`), compiles it (`compile`), installs the finish wrapper
+  (written to `.finish.wpa3`, `bash -n`, then `mv`; `finish-install`), writes the restart token
+  `/run/wpa3/modem.restart-token` when modem is up (as for networkd), binds the copy over `/usr/comma/modem.py` and
+  checks it through the bind (`bind`), and runs `sudo sv restart modem`. A state in parentheses is written as
+  `inactive <state>` with nothing changed. The token goes as for networkd.
+- It then waits up to 30 s for a PID other than the one before the restart (stock's TERM handler only ends its loop,
+  an AT read can take 5 s, then `stop()` ends pppd; this launcher never sends KILL), and up to 5 s more when the old
+  process is gone by then but `sv status` shows no new `run:` PID yet (`finish:` while runsv runs `./finish`, or
+  `down:`: runsv starts `./run` after the finish), reads `/dev/shm/modem` for up to
+  20 s until it carries `fork_apn_auth` (`none`, `pap` or `chap`, published from the override's first state), and
+  checks that the same PID stays up for at least 3 s, that `/proc/PID/cmdline` names `/usr/comma/modem.py` and that
+  the file bound over it is still the override.
+- Outcomes. Records go to `/data/wpa3_modem_failed` and name the hash bound; one `start` or three records of any kind
+  refuse that hash.
+  - The marker came: `active <sha>`.
+  - modem.py itself failed after its new process appeared (another PID, not modem.py, the override no longer bound):
+    unbound, `<sha> start`, `inactive start`. Only these are one strike.
+  - No new process after the wait (`restart-timeout`; an override that cannot start at all crashes under runsv, and
+    the finish wrapper records that), the new one published no state (`no-state`) or a state without the marker
+    (`no-marker`): unbound, `<sha> <reason>`, `inactive <reason>`. These count toward the three.
+  - The restart token still there at the end of the wait: the stock process from before the restart has not ended
+    (its finish never ran), so the override never ran. Unbound with no record, `inactive restart-timeout`, held for
+    the boot; the next boot tries again.
+  - Every revert restarts modem once more and holds for the boot: a later launcher run neither binds nor restarts.
+  - One owner per failure, the claim as the latch of the boot and the checks around every `active …` write, as for
+    networkd (`/run/wpa3/modem.revert`).
+- The finish wrapper (runsv runs it as root after every exit of modem.py) removes pppd's APN auth files
+  (`/dev/shm/modem_pppd_auth_*`) after every exit. Then, as for networkd: the restart token is consumed and nothing
+  counted; `0/0` and `-1/15` (`sv restart`, `sv down`) are kept; an exit while runsv wants modem down is not counted
+  (`sv down`, `sv force-stop`, and runit's stage 3: system `61269e0a…`'s `/etc/runit/3` runs `sv -w 7 force-stop
+  /etc/service/*`, so modem.py is KILLed, `-1/9`, when its TERM handler's step takes over 7 s; from `e78b911a…` on
+  it runs `sv down` for every service, and modem.py, which has no TERM handler there, ends at once, `-1/15`), nor, when the want
+  cannot be read, one while stage 3 runs. After any other exit while the override is bound (mountinfo and the hash read
+  through the bind) it claims the revert,
+  unmounts it lazily, records `<sha> exit:<code>/<signal>` and writes `inactive service-failure`, so runsv starts
+  stock modem.py for the rest of the boot; when the revert is claimed already, it unmounts it and records nothing.
+  Its fork part runs in a subshell whose failure is ignored; the stock finish line comes last and always runs (it ends
+  what is left in the cgroup, pppd included).
+- A later launcher run in the same boot restarts nothing. If the file bound now is the override this tree pins, it is
+  checked the same way without the restart: `active <sha>`, or `active <sha> unverified` (no state in the window) or
+  `active <sha> no-marker` (a state without the marker), neither of them recorded. A failed process check while runsv
+  wants modem down gives `active <sha> down` (kept, no record, not held); otherwise it reverts with `<sha> check`
+  and `inactive check` (three-strike, held for the boot). If another override is bound, nothing changes and the state
+  is `active previous-pins <bound sha>`.
+- `/run/wpa3_modem_state` is what the APN UI reads: it offers the APN-auth settings unless the state starts with
+  `inactive`. The other states are `restore-failed` (stock did not come back through the unmount) and those above.
+  `/data/wpa3_modem_off` stops activation at the next launch; an active override stays until reboot.
+- `scripts/test_wpa3_modem_override_runit.sh` runs the launcher functions with stubs (sudo, sv, mount, a fake clock,
+  runsv's `supervise/status`, a fake `/proc` for stage 3) through every state above, the finish wrapper with `0/0`,
+  `-1/15`, `1/0` and `-1/9` under each want and with and without the token, the races between the launcher's and
+  the wrapper's revert, three shutdowns (KILL with want down: no record, boot 4 active) and the three boots to the
+  retry limit; the end of the stop wait (an old process that ends at 25, 29, 30 or 31 s with runsv's `./run` one tick
+  after its finish: never a one-strike record); and a sweep that puts one abnormal exit (want up) at each sleep or poll
+  point of a first run, runs the launcher twice more and adds one more exit, checking after every step that a claim
+  means nothing bound and an `inactive` state, that a boot has at most one record, and that such an exit of a bound
+  override leaves it unbound with a record or an earlier claim. `scripts/test_wpa3_networkd_override.sh` does the same
+  for networkd. They are offline only and do not establish device behaviour.

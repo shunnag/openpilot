@@ -497,6 +497,30 @@ class PublicationTests(unittest.TestCase):
     self.assertEqual(len(issues), 1)
     self.assertFalse(self.pub.record(sha256(self.stock), 'error', 'different inputs', 'b' * 64).value)
 
+  def test_auto_pins_after_208_name_the_probed_init_and_runit_holds_before_any_reservation(self):
+    # An automatic pin for AGNOS 21: the system needs a system_probe.py v3 record, a runit image holds (a manual pin with
+    # a reviewed networkd override is needed), and a systemd one publishes a pin that names its init system.
+    from test_agnos20_follow import SYSTEMD_V3
+    from test_agnos21_hold import fixture_record
+    self.item['version'] = '21'
+    system = 'e' * 64
+    v2 = self.remote.state['system_probe'][self.remote.state['manual']['20.8']['derived_from']['system_hash_raw']]
+    for record, reason in ((None, 'AGNOS 21: no system_probe.py v3 record'), (v2, 'AGNOS 21: no system_probe.py v3 record'),
+                           (fixture_record(), 'AGNOS 21 runs runit: an automatic pin cannot carry the networkd override')):
+      with self.subTest(reason=reason):
+        self.remote.state['system_probe'].pop(system, None)
+        if record is not None:
+          self.remote.state['system_probe'][system] = record
+        with self.assertRaisesRegex(ValueError, reason):
+          self.kernel()
+        self.assertEqual(self.remote.state['status']['allocated_tags'], self.initial_allocated)
+        self.assertEqual(self.gh.releases(), [])
+    self.remote.state['system_probe'][system] = {**v2, **SYSTEMD_V3}
+    self.kernel()
+    pin = self.remote.state['pins']['21']
+    self.assertEqual(pin['init'], 'systemd')
+    self.assertEqual(len(self.published()), 1)
+
   def test_k12_cannot_be_bypassed_before_publish(self):
     self.remote.state['status']['last_auto_publish_at'] = publish.now_text()
     with self.assertRaisesRegex(ValueError, 'deferred until'):

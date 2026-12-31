@@ -10,8 +10,8 @@ import re
 import sys
 
 from boot_download import check_boot_url, fetch_boot
-from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, check_other_partitions, error_text, launch_values, pin_description, resolve_commit, validate_pin
-from follow_state import FollowNeeded, check_modem_probe, follow_exit, load, merged_pins, mode_value, resolve_supplicant, validate
+from compose import AGNOS_PY, AGNOS_PY_REVIEWED, MANIFEST, ROOT, agnos_py_blobs, blob, boot_placeholder, check_other_partitions, error_text, launch_values, pin_description, pin_init, resolve_commit, validate_pin
+from follow_state import FollowNeeded, check_activation_probe, check_modem_probe, check_networkd_probe, follow_exit, load, merged_pins, mode_value, resolve_supplicant, validate
 from kernel_equiv import equivalent, has_rsnxe, native_sae
 
 
@@ -67,8 +67,20 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
 
   version = launch_values(reader("launch_env.sh"))[0]
   if version in pins:
-    return finish({"mode": "pinned", "version": version, "pin": pins[version]},
-                  pins[version]["derived_from"]["system_hash_raw"])
+    if boot_placeholder(pins[version]):
+      raise ValueError(f"pin {version}: the WPA3 boot is a placeholder (not built yet); fill in the released boot first")
+    pinned_system = pins[version]["derived_from"]["system_hash_raw"]
+    try:
+      return finish({"mode": "pinned", "version": version, "pin": pins[version]}, pinned_system)
+    except FollowNeeded as needed:
+      # A probe of the pin's own system is what state/on wait for. When upstream ships another system under the same
+      # version (an AGNOS rebuilt before release), that probe never comes: hold, and say that a new pin is needed.
+      upstream_system = partition(json.loads(reader(MANIFEST)), "system")["hash_raw"]
+      if needed.kind != "probe" or upstream_system == pinned_system:
+        raise
+      raise ValueError(f"pin {version} is for system {pinned_system}, but upstream AGNOS {version} ships system "
+                       f"{upstream_system}: a manual pin for that system is needed (a probe of the pinned one would not "
+                       "help)") from needed
 
   manifest = json.loads(reader(MANIFEST))
   boot = partition(manifest, "boot")
@@ -103,6 +115,9 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
     if not same:
       reasons.append(f"{base}: {'; '.join(why)}")
       continue
+    # As on the pinned path: a base whose WPA3 boot is not built yet cannot lend it to a derived pin.
+    if boot_placeholder(pin):
+      raise ValueError(f"base pin {base}: the WPA3 boot is a placeholder (not built yet)")
     # Partition drift on this base needs review even if an older kernel also matches.
     if "other_partitions" not in origin:
       raise ValueError(f"base AGNOS {base} has no reviewed derived_from.other_partitions")
@@ -111,8 +126,12 @@ def resolve(reader, pins, fetch, *, state=None, mode="off", branch=None, now=Non
     if agnos_py not in agnos_py_blobs(origin):
       raise ValueError(f"agnos.py changed since {base}: {agnos_py}")
     system_hash = partition(manifest, "system")["hash_raw"]
+    # Every base, with or without a modem block: an image that runs another init system holds here, deliberately.
+    check_activation_probe(base, pin, version, system_hash, state)
     if "stock_sha256" in pin.get("modem", {}):
-      check_modem_probe(pin["modem"], system_hash, state)
+      check_modem_probe(pin["modem"], system_hash, state, pin_init(pin), pin.get("service_frame_sha256"))
+    if "networkd" in pin:
+      check_networkd_probe(pin["networkd"], system_hash, state, pin.get("service_frame_sha256"))
     derived = deepcopy(pin)
     derived["derived_from"] = {
       "boot_hash_raw": boot["hash_raw"],

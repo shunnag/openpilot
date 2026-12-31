@@ -43,7 +43,8 @@ DEVICE_PERMISSIONS = (b"  # TODO: do this without udev in AGNOS\n  # udev does t
                       + SND_PERMISSIONS + b"\n")
 WORKER_DIFF = ROOT / "scripts/fixtures/openpilot-39339-wifi_manager.diff"
 # Allowed UI paths that only the networkd form (openpilot #39719) changes; NetworkManager trees leave them alone.
-NETWORKD_ONLY = {compose.NETWORKD_PATH, "openpilot/system/tests/test_networkd_wpa3.py"}
+# paths only the networkd UI forms change: openpilot's networkd (#39719) and, with networkd in AGNOS (#39739), the UI test
+NETWORKD_ONLY = {compose.NETWORKD_PATH, "openpilot/system/tests/test_networkd_wpa3.py", compose.UI_AGNOS_NETWORKD_TEST}
 class TestCompose(unittest.TestCase):
   @classmethod
   def setUpClass(cls):

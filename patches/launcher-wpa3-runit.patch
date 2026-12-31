@@ -1,0 +1,782 @@
+Subject: [PATCH] WPA3 launcher for runit AGNOS: AGNOS's networkd override, before the update check
+
+The form of launcher-wpa3-noperm.patch for pins with "init": "runit" (AGNOS 21 and later), selected by the pin, not by
+"exactly one applies". The boot tag, manifest and updated.py parts are noperm's. wpa3_supplicant_override (systemd
+drop-in, systemctl) is left out; wpa3_networkd_override binds the pinned AGNOS networkd override over
+/usr/comma/networkd.py and the fork's wpa_supplicant over /usr/sbin/wpa_supplicant, wraps runit's finish for the crash
+fallback and restarts networkd once. See follow/PUBLISHING.md, "runit AGNOS".
+
+diff --git a/launch_chffrplus.sh b/launch_chffrplus.sh
+--- a/launch_chffrplus.sh
++++ b/launch_chffrplus.sh
+@@ -4,6 +4,687 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
+ 
+ source "$DIR/launch_env.sh"
+ 
++function wpa3_tag_present {
++  local cmdline_path="${WPA3_CMDLINE_PATH:-/proc/cmdline}" token
++  local -a tokens
++  [ -r "$cmdline_path" ] || return 1
++  IFS=$' \t\n' read -r -a tokens <<< "$(< "$cmdline_path")"
++  for token in "${tokens[@]}"; do
++    [ "$token" = "$WPA3_BOOT_TAG" ] && return 0
++  done
++  return 1
++}
++
++function wpa3_boot_attempt {
++  local attempts_path="${WPA3_ATTEMPTS_PATH:-/data/wpa3_boot_attempts}"
++  local saved_hash="" count=0 attempts
++  if [ -f "$attempts_path" ]; then
++    attempts=$(< "$attempts_path")
++    read -r saved_hash count <<< "${attempts//$'\n'/ }" || true
++  fi
++  [ "$saved_hash" = "$WPA3_BOOT_HASH" ] || count=0
++  # Invalid counts for this hash also stop retries (fail closed).
++  case "$count" in
++    0|1|2) ;;
++    *) echo "WPA3 boot retry limit reached for $WPA3_BOOT_HASH"; return 1 ;;
++  esac
++  count=$((count + 1))
++  printf '%s %s\n' "$WPA3_BOOT_HASH" "$count" > "$attempts_path" || return 1
++  sync || return 1
++  echo "WPA3 boot tag missing; attempt $count/3 for $WPA3_BOOT_HASH"
++  return 0
++}
++
++function wpa3_boot_needed {
++  [ -n "${WPA3_BOOT_TAG:-}" ] || return 1
++  [ -r "${WPA3_CMDLINE_PATH:-/proc/cmdline}" ] || return 1
++  if wpa3_tag_present; then
++    rm -f "${WPA3_ATTEMPTS_PATH:-/data/wpa3_boot_attempts}"
++    return 1
++  fi
++  [ -n "${WPA3_BOOT_HASH:-}" ] || return 1
++  wpa3_boot_attempt
++}
++
++function wpa3_update_manifest {
++  MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
++  local stock="$DIR/openpilot/common/hardware/comma/agnos.stock.json"
++  if [ "$(< "${WPA3_VERSION_PATH:-/VERSION}")" != "$AGNOS_VERSION" ] &&
++     [ -n "${WPA3_BOOT_TAG:-}" ] && [ -n "${WPA3_BOOT_HASH:-}" ] && ! wpa3_tag_present; then
++    if ! wpa3_boot_attempt && [ -f "$stock" ]; then
++      MANIFEST="$stock"
++    fi
++  fi
++  echo "AGNOS update manifest: $MANIFEST"
++}
++
++function wpa3_runit_running {
++  # What runs now, not what is on disk: runit as PID 1, its service directory, and no systemd run directory
++  local comm=""
++  [ -d "${WPA3_RUNIT_SERVICE_ROOT:-/run/service}" ] && [ ! -e "${WPA3_SYSTEMD_RUN:-/run/systemd/system}" ] || return 1
++  { read -r comm < "${WPA3_PROC_ROOT:-/proc}/1/comm"; } 2>/dev/null || return 1
++  [ "$comm" = runit ]
++}
++
++function wpa3_mounted {
++  # mountinfo's field 5 is the mount point, with space, tab, newline and backslash as octal escapes
++  WPA3_MOUNT_POINT="$1" awk '{ f = $5; gsub(/\\040/, " ", f); gsub(/\\011/, "\t", f); gsub(/\\012/, "\n", f); gsub(/\\134/, "\\", f)
++    if (f == ENVIRON["WPA3_MOUNT_POINT"]) found = 1 } END { exit !found }' "${WPA3_MOUNTINFO:-/proc/self/mountinfo}"
++}
++
++function wpa3_unbind {
++  local _
++  for _ in 1 2 3; do
++    wpa3_mounted "$1" || return 0
++    sudo umount -l "$1" || { echo "WPA3: lazy unmount of $1 failed"; return 1; }
++  done
++  ! wpa3_mounted "$1"
++}
++
++function wpa3_sha256 {
++  local digest
++  digest=$(sha256sum < "$1") || return 1
++  printf '%s\n' "${digest%% *}"
++}
++
++function wpa3_refused {
++  # One "start" record or three of any kind for this hash: not again (the records of the systemd-era launcher)
++  [ -f "$1" ] && awk -v hash="$2" '
++    NF == 2 && $1 == hash { count++; if ($2 == "start") start = 1 }
++    END { exit !(start || count >= 3) }
++  ' "$1"
++}
++
++function wpa3_record {
++  printf '%s %s\n' "$2" "$3" | sudo tee -a "$1" >/dev/null || echo "WPA3: cannot record $3 for $2 in $1"
++}
++
++function wpa3_runsv_want {
++  # runsv's wanted state of a service: byte 17 of its 20-byte supervise/status ($1) is 'u' while runsv keeps it up and
++  # 'd' after sv down, force-stop, once or exit (runit 2.1.2 runsv.c update_status; AGNOS 21 ships runit
++  # 2.1.2-59ubuntu1). Prints u or d, nothing when the file cannot be read as that. $2: sudo, to read it as root (runsv
++  # makes supervise/ 0700)
++  local hex
++  if [ "${2:-}" = sudo ]; then
++    hex=$(sudo od -An -v -tx1 -- "$1" 2>/dev/null) || return 0
++  else
++    hex=$(od -An -v -tx1 -- "$1" 2>/dev/null) || return 0
++  fi
++  hex=${hex//[[:space:]]/}
++  [ "${#hex}" = 40 ] || return 0
++  case "${hex:34:2}" in
++    75) echo u ;;
++    64) echo d ;;
++  esac
++}
++
++function wpa3_runit_stopping {
++  # runit is shutting down: PID 1 starts /etc/runit/3 (its stage 3) only after stage 2 (runsvdir) has ended, and it
++  # stays PID 1's child until the end (runit 2.1.2 runit.c). $1: the proc root
++  local dir cmdline ppid
++  for dir in "$1"/[0-9]*; do
++    { cmdline=$(tr '\0' ' ' < "$dir/cmdline"); } 2>/dev/null || continue
++    [ "$cmdline" = "/bin/bash /etc/runit/3 " ] || continue
++    ppid=$(awk '$1 == "PPid:" { print $2 }' "$dir/status" 2>/dev/null) || continue
++    [ "$ppid" != 1 ] || return 0
++  done
++  return 1
++}
++
++function wpa3_claim {
++  # One revert, so one record, per service and boot: the launcher's revert and the finish wrapper's both make $2 (a
++  # directory in /run/wpa3) first, and only the one that made it unbinds and records. False when the other one has.
++  # $1: sudo for the launcher, empty in the wrapper (root)
++  if [ "$1" = sudo ]; then
++    sudo mkdir -- "$2" 2>/dev/null && return 0
++  else
++    mkdir -- "$2" 2>/dev/null && return 0
++  fi
++  [ ! -e "$2" ]  # not made for another reason (no /run/wpa3): go on as before
++}
++
++function wpa3_networkd_clock {
++  printf '%s\n' "$SECONDS"
++}
++
++function wpa3_networkd_status {
++  # "run: /run/service/networkd: (pid 123) 45s; run: log: ..." -> WPA3_ND_PID=123; empty when networkd is not up
++  local status re='^run: [^:]*: \(pid ([0-9]+)\) [0-9]+s'
++  WPA3_ND_PID=""
++  status=$(sudo sv status "$1" 2>/dev/null) || true
++  if [[ $status =~ $re ]]; then
++    WPA3_ND_PID=${BASH_REMATCH[1]}
++  fi
++}
++
++function wpa3_networkd_finish {
++  # The fork part of networkd's finish wrapper, run by runsv as root after every exit of networkd:
++  # $1 networkd.py, $2 wpa_supplicant, $3 the override's SHA-256, $4 the failure record, $5 the state file, $6 mountinfo,
++  # $7 the launcher's restart token, $8 the revert claim, $9 networkd's supervise/status, $10 the proc root,
++  # $11 $12 runsv's arguments: the exit code (-1 when killed) and the signal
++  local sys="$1" sup="$2" sha="$3" failed="$4" state="$5" token="$7" claim="$8" code="${11}" signal="${12}"
++  case "$code" in ''|*[!0-9-]*) code="?" ;; esac
++  case "$signal" in ''|*[!0-9]*) signal="?" ;; esac
++  # The process the launcher's own restart ended ran before the override (stock): never counted, however it ended
++  if rm -- "$token" 2>/dev/null; then
++    echo "WPA3: the networkd that ran before the launcher's restart exited with code $code, signal $signal: not counted"
++    return 0
++  fi
++  case "$code/$signal" in
++    0/0|-1/15) return 0 ;;  # a clean exit, or sv restart / down (networkd has no TERM handler)
++  esac
++  # Not ours (nothing bound, or not the override read through the bind), or already put back: nothing to do
++  WPA3_MOUNTINFO="$6" wpa3_mounted "$sys" && [ "$(wpa3_sha256 "$sys")" = "$sha" ] || return 0
++  # A stop on purpose: runit's stage 3 (AGNOS 21's /etc/runit/3: sv -w 4 stop networkd, sv down for every service, then
++  # kill -TERM -1 and kill -KILL -1) or an operator's sv down / force-stop, when runsv wants it down. When that cannot be
++  # read, only a shutdown in progress is
++  case "$(wpa3_runsv_want "$9")" in
++    u) ;;
++    d)
++      echo "WPA3: networkd exited with code $code, signal $signal while runsv wanted it down: not counted"
++      return 0 ;;
++    *)
++      if wpa3_runit_stopping "${10}"; then
++        echo "WPA3: networkd exited with code $code, signal $signal during the shutdown: not counted"
++        return 0
++      fi ;;
++  esac
++  # One record per failure: when the revert is claimed already (the launcher is reverting the override right now, or a
++  # revert earlier in this boot left it bound), whoever claimed it records, not this. Unbound now either way, so a bound
++  # override never crash-loops unnoticed
++  local recorder=1
++  wpa3_claim "" "$claim" || recorder=""
++  # The fallback from the fork's wpa_supplicant lives in the override, so the binary goes back with it
++  if WPA3_MOUNTINFO="$6" wpa3_mounted "$sup"; then
++    umount -l "$sup" || echo "WPA3: lazy unmount of $sup failed"
++  fi
++  umount -l "$sys" || echo "WPA3: lazy unmount of $sys failed"
++  if [ -z "$recorder" ]; then
++    echo "WPA3: networkd exited with code $code, signal $signal after its revert was claimed: unbound, not recorded again"
++    return 0
++  fi
++  printf '%s exit:%s/%s\n' "$sha" "$code" "$signal" >> "$failed" || echo "WPA3: cannot record the networkd failure"
++  printf 'inactive service-failure\n' > "$state" || echo "WPA3: cannot write the networkd state"
++  echo "WPA3: networkd exited with code $code, signal $signal: the stock networkd.py runs from now on in this boot"
++}
++
++function wpa3_networkd_override {
++  local sys="${WPA3_NETWORKD_SYS:-/usr/comma/networkd.py}"
++  local services="${WPA3_SERVICES_SH:-/usr/comma/services.sh}"
++  local service="${WPA3_NETWORKD_SERVICE:-/run/service/networkd}"
++  local run_dir="${WPA3_RUN_DIR:-/run/wpa3}"
++  local state_path="${WPA3_NETWORKD_STATE:-/run/wpa3_networkd_state}"
++  local failed="${WPA3_NETWORKD_FAILED:-/data/wpa3_networkd_failed}"
++  local off="${WPA3_NETWORKD_OFF:-/data/wpa3_networkd_off}"
++  local sup_sys="${WPA3_SUPPLICANT_SYS:-/usr/sbin/wpa_supplicant}"
++  local sup_bin="${WPA3_SUPPLICANT_BIN:-$DIR/wpa3/wpa_supplicant}"
++  local sup_failed="${WPA3_SUPPLICANT_FAILED:-/data/wpa3_supplicant_failed}"
++  local socket_path="${WPA3_NETWORKD_SOCKET:-/run/networkd/socket}"
++  local proc_root="${WPA3_PROC_ROOT:-/proc}"
++  local wlan="${WPA3_WLAN:-/sys/class/net/wlan0}"
++  local python="${WPA3_PYTHON:-/usr/bin/python3}"
++  local clock="${WPA3_NETWORKD_CLOCK:-wpa3_networkd_clock}" pause="${WPA3_NETWORKD_SLEEP:-sleep}"
++  local window="${WPA3_NETWORKD_WINDOW:-20}"
++  # networkd.py writes this after it went back to the stock wpa_supplicant (its SUPPLICANT_FALLBACK)
++  local fallback="$run_dir/supplicant_fallback"
++  # The one-shot token: the next exit of networkd is the stock process this run's own restart ends (the finish wrapper
++  # consumes it). The claim: who reverts in this boot, the launcher or the finish wrapper (see wpa3_claim). It is also
++  # the latch: once it exists, nothing binds the override again until the next boot
++  local token="$run_dir/networkd.restart-token" claim="$run_dir/networkd.revert"
++  local stock_line=". $services finish networkd \"\$@\""
++  local row_re='^[0-9a-f]{64}:wpa3/[A-Za-z0-9_-][A-Za-z0-9_.-]*:[0-9a-f]{64}:[0-9a-f]{64}$'
++  local row stock="" file="" sha="" line_sha="" sys_hash line state="" existing wrapper tmp old_pid bind_sup=""
++  # What is bound in this boot, read through the bind targets: the checks and every record name these, not this
++  # tree's pins (a later run may come from a tree that pins other files)
++  local bound_nd="" bound_sup=""
++  # networkd's state on ONE connection, until its first message or the deadline: networkd accepts a client after a
++  # step and answers it at the end of the next, and a step waits for wpa_supplicant (seconds when Wi-Fi is slow).
++  # It connects again only when refused, not there yet, or closed. Exit 0: the fork's networkd answered; 1: another
++  # networkd answered; 2: no answer in time
++  local marker_check='import json, socket, sys, time
++end = time.monotonic() + float(sys.argv[2])
++s = None
++while time.monotonic() < end:
++    if s is None:
++        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
++        s.settimeout(max(end - time.monotonic(), 0.01))
++        try:
++            s.connect(sys.argv[1])
++        except OSError:  # not there yet, or refused: networkd is starting
++            s.close()
++            s = None
++            time.sleep(0.2)
++            continue
++    s.settimeout(max(end - time.monotonic(), 0.01))
++    try:
++        data = s.recv(1 << 20)
++    except TimeoutError:
++        break
++    except OSError:
++        data = b""
++    if data:
++        try:
++            state = json.loads(data)
++        except ValueError:
++            sys.exit(1)
++        sys.exit(0 if isinstance(state, dict) and state.get("wpa3_sae") is True else 1)
++    s.close()  # closed: that networkd went away, so connect again
++    s = None
++    time.sleep(0.2)
++sys.exit(2)'
++
++  # A tree for systemd or without a networkd override, or an image that does not run runit: nothing to do here
++  [ "${WPA3_INIT:-}" = runit ] && [ -n "${WPA3_NETWORKD_OVERRIDES:-}" ] || return 0
++  wpa3_runit_running || return 0
++
++  function wpa3_networkd_state {
++    printf '%s\n' "$*" | sudo tee "$state_path" >/dev/null || echo "WPA3: cannot write networkd state"
++    echo "WPA3: networkd $*"
++  }
++
++  function wpa3_networkd_token_clear {
++    [ ! -e "$token" ] || sudo rm -f "$token" || echo "WPA3: cannot remove the networkd restart token"
++  }
++
++  function wpa3_networkd_wrapped_up {
++    # The finish wrapper put stock back in this boot: it claims first. Its state only when the claim could not be made
++    local current=""
++    [ ! -e "$claim" ] || return 0
++    if [ -f "$state_path" ]; then
++      { read -r current < "$state_path"; } 2>/dev/null || current=""
++    fi
++    [ "$current" = "inactive service-failure" ]
++  }
++
++  function wpa3_networkd_held {
++    # $1: a state. The states of a revert in this boot, which hold until the next boot
++    case "$1" in
++      "inactive service-failure"|"inactive networkd-start"|"inactive no-restart"|"inactive no-state"|\
++      "inactive no-marker"|"inactive supplicant-bind"|"inactive check"|"inactive restore-failed") return 0 ;;
++    esac
++    return 1
++  }
++
++  function wpa3_networkd_latched {
++    # The revert of this boot is claimed: whoever claimed it put stock back and recorded. Stock stays until the next boot
++    # whatever the state file says: nothing is bound, restarted or recorded here. A bind still there (its unmount failed,
++    # or the run that claimed was stopped before it) goes now, and any state but a held one becomes
++    # "inactive service-failure". Sets WPA3_ND_HELD to the state
++    WPA3_ND_HELD=""
++    if wpa3_mounted "$sup_sys" || wpa3_mounted "$sys"; then
++      echo "WPA3: the networkd override was put back in this boot but is still bound; unbinding it, no record"
++      wpa3_unbind "$sup_sys" || true
++      wpa3_unbind "$sys" || true
++    fi
++    if [ -f "$state_path" ]; then
++      { read -r WPA3_ND_HELD < "$state_path"; } 2>/dev/null || WPA3_ND_HELD=""
++    fi
++    if ! wpa3_networkd_held "$WPA3_ND_HELD"; then
++      WPA3_ND_HELD="inactive service-failure"
++      wpa3_networkd_state "$WPA3_ND_HELD"
++    fi
++  }
++
++  function wpa3_networkd_keep {
++    # "$@": an "active" state naming $bound_nd. Written only while that override is still what is bound over networkd.py
++    # (only its own bind: networkd itself may have put the stock wpa_supplicant back) and no revert is claimed, both
++    # checked right before the write, and the claim again after it: the finish wrapper may revert at any moment, and its
++    # state stands then. False when that override is no longer bound and nothing is claimed: the caller's check failed
++    if wpa3_mounted "$sys" && [ ! -e "$claim" ] && [ "$(wpa3_sha256 "$sys")" = "$bound_nd" ]; then
++      wpa3_networkd_state "$@"
++      [ -e "$claim" ] || return 0
++    fi
++    [ -e "$claim" ] || return 1
++    wpa3_networkd_latched
++    echo "WPA3: networkd override failed; the stock networkd.py runs"
++    return 0
++  }
++
++  function wpa3_networkd_supplicant {
++    # What runs as wpa_supplicant now. WPA3_ND_SUP: fallback (networkd went back to stock, so a stock one is expected),
++    # unbound, fork (one runs the file bound over /usr/sbin/wpa_supplicant), other (a running one does not), no-wlan
++    # or not-running. WPA3_ND_SUP_HASH: the SHA-256 read through that bind while it is bound
++    local pid exe
++    WPA3_ND_SUP_HASH=""
++    if [ -f "$fallback" ]; then
++      WPA3_ND_SUP=fallback
++      return 0
++    fi
++    if ! wpa3_mounted "$sup_sys"; then
++      WPA3_ND_SUP=unbound
++      return 0
++    fi
++    WPA3_ND_SUP_HASH=$(wpa3_sha256 "$sup_sys") || WPA3_ND_SUP_HASH=""
++    WPA3_ND_SUP="not-running"
++    for pid in $(pgrep -x wpa_supplicant || true); do
++      exe=$(sudo sha256sum "$proc_root/$pid/exe" 2>/dev/null) || continue  # it has just exited
++      if [ -n "$WPA3_ND_SUP_HASH" ] && [ "${exe%% *}" = "$WPA3_ND_SUP_HASH" ]; then
++        WPA3_ND_SUP=fork
++        return 0
++      fi
++      WPA3_ND_SUP=other
++    done
++    if [ "$WPA3_ND_SUP" = not-running ] && [ ! -e "$wlan" ]; then
++      WPA3_ND_SUP="no-wlan"
++    fi
++    return 0
++  }
++
++  function wpa3_networkd_verify {
++    # $1: restart (this run bound and restarted networkd; $2 is its PID before the restart, or empty) or check (an
++    # earlier run in this boot did; nothing restarts now). Watches networkd for $window s and sets WPA3_ND_RESULT:
++    #   ok               the fork's networkd answered from the same process, and wpa_supplicant passed (WPA3_ND_SUP)
++    #   unverified       check only: the same process ran networkd.py over the window, but no state came
++    #   check-no-marker  check only: the same, but its state came without the fork's marker
++    #   service-failure  the finish wrapper took over (it records the exit itself)
++    #   start            restart only: networkd itself failed: not up at the deadline, another PID, not networkd.py, or
++    #                    the override is no longer what is bound over it
++    #   check            check only: the same process check failed (wpa3_networkd_settle looks whether it was a stop)
++    #   no-restart       restart only: no new process (the old, stock one runs on), so nothing to verify
++    #   no-state         restart only: the new process sent no state in time (it may hang on a slow Wi-Fi start)
++    #   no-marker        restart only: it sent a state without the fork's marker (not the override)
++    #   bind             a running wpa_supplicant is not the file bound over the stock one, and networkd did not go
++    #                    back to stock
++    local deadline pid="" left marker=0
++    WPA3_ND_MODE=$1 WPA3_ND_RESULT=start WPA3_ND_SUP=""
++    [ "$1" = restart ] || WPA3_ND_RESULT=check
++    deadline=$(( $("$clock") + window ))
++    # Its process: after a restart, the first one that is not the old one (sv restart can return before it is gone)
++    while :; do
++      if wpa3_networkd_wrapped_up; then
++        WPA3_ND_RESULT="service-failure"
++        return 0
++      fi
++      wpa3_networkd_status "$service"
++      if [ -n "$WPA3_ND_PID" ] && { [ "$1" = check ] || [ "$WPA3_ND_PID" != "$2" ]; }; then
++        pid=$WPA3_ND_PID
++        break
++      fi
++      [ "$("$clock")" -lt "$deadline" ] || break
++      "$pause" 1 || break
++    done
++    if [ -z "$pid" ]; then
++      # A restart token stays until a revert has unbound the override: the old process may still exit
++      [ -z "$WPA3_ND_PID" ] || WPA3_ND_RESULT="no-restart"
++      return 0
++    fi
++    # A new process: the old one has exited and its finish has run (runsv starts run after finish), so the token is used
++    wpa3_networkd_token_clear
++    # Its state, for the rest of the window
++    left=$(( deadline - $("$clock") ))
++    [ "$left" -gt 0 ] || left=0
++    "$python" -I -c "$marker_check" "$socket_path" "$left" >/dev/null 2>&1 || marker=$?
++    # The same process all along, running networkd.py, with the override still bound over it
++    wpa3_networkd_status "$service"
++    if [ "$WPA3_ND_PID" != "$pid" ] || ! { tr '\0' '\n' < "$proc_root/$pid/cmdline"; } 2>/dev/null | grep -Fxq -- "$sys" ||
++       ! wpa3_mounted "$sys" || [ "$(wpa3_sha256 "$sys")" != "$bound_nd" ]; then
++      return 0
++    fi
++    if [ "$marker" != 0 ]; then
++      if [ "$1" = check ] && [ "$marker" = 1 ]; then
++        WPA3_ND_RESULT="check-no-marker"
++      elif [ "$1" = check ]; then
++        WPA3_ND_RESULT=unverified
++      elif [ "$marker" = 1 ]; then
++        WPA3_ND_RESULT="no-marker"
++      else
++        WPA3_ND_RESULT="no-state"
++      fi
++      return 0
++    fi
++    # The wpa_supplicant it runs, until the deadline: networkd starts one before its first state and retries
++    while :; do
++      wpa3_networkd_supplicant
++      case "$WPA3_ND_SUP" in
++        fork|fallback|unbound|no-wlan)
++          WPA3_ND_RESULT=ok
++          return 0 ;;
++      esac
++      [ "$("$clock")" -lt "$deadline" ] || break
++      "$pause" 1 || break
++    done
++    # not-running: Wi-Fi is down or slow, and networkd's own fallback watches the binary (no record)
++    WPA3_ND_RESULT=ok
++    [ "$WPA3_ND_SUP" != other ] || WPA3_ND_RESULT=bind
++    return 0
++  }
++
++  function wpa3_networkd_revert {
++    # $1: the verdict. Both go back to stock, the record names what was bound, then networkd restarts once more.
++    # One "start" record refuses the override; no-restart, no-state, no-marker, check and bind count toward the three
++    local reason="$1"
++    if ! wpa3_claim sudo "$claim"; then
++      wpa3_networkd_token_clear
++      wpa3_networkd_latched
++      echo "WPA3: networkd override failed; the finish wrapper put stock back and recorded it"
++      return 0
++    fi
++    wpa3_unbind "$sup_sys" || true
++    wpa3_unbind "$sys" || true
++    wpa3_networkd_token_clear  # unbound now: no later exit can be the override's
++    if [ "$reason" = bind ]; then
++      [ -z "$WPA3_ND_SUP_HASH" ] || wpa3_record "$sup_failed" "$WPA3_ND_SUP_HASH" bind
++      reason="supplicant-bind"
++    else
++      wpa3_record "$failed" "$bound_nd" "$reason"
++      [ "$reason" != start ] || reason="networkd-start"
++    fi
++    if [ "$(wpa3_sha256 "$sys")" = "$stock" ]; then
++      wpa3_networkd_state inactive "$reason"
++    else
++      wpa3_networkd_state inactive restore-failed
++    fi
++    sudo sv restart "$service" || true
++  }
++
++  function wpa3_networkd_settle {
++    # After wpa3_networkd_verify: the state it found, or back to stock. An "active" state only through
++    # wpa3_networkd_keep; an override no longer bound there fails the check after all (start, or check in check mode)
++    local failed_kind=start
++    [ "$WPA3_ND_MODE" = restart ] || failed_kind=check
++    case "$WPA3_ND_RESULT" in
++      ok) wpa3_networkd_keep active "$bound_nd" "$WPA3_ND_SUP" && return 0 ;;
++      unverified) wpa3_networkd_keep active "$bound_nd" unverified && return 0 ;;
++      check-no-marker) wpa3_networkd_keep active "$bound_nd" no-marker && return 0 ;;  # kept: no revert, no record
++      service-failure)
++        wpa3_networkd_latched
++        echo "WPA3: networkd override failed; the stock networkd.py runs"
++        return 0 ;;
++    esac
++    case "$WPA3_ND_RESULT" in
++      ok|unverified|check-no-marker) WPA3_ND_RESULT=$failed_kind ;;
++    esac
++    "$pause" 1 || true  # the finish wrapper may be writing its record
++    if wpa3_networkd_wrapped_up; then
++      wpa3_networkd_latched
++      echo "WPA3: networkd override failed; the stock networkd.py runs"
++      return 0
++    fi
++    if [ "$WPA3_ND_RESULT" = check ] && [ "$(wpa3_runsv_want "$service/supervise/status" sudo)" = d ]; then
++      wpa3_networkd_keep active "$bound_nd" down && return 0  # stopped on purpose (sv down): kept, no record
++    fi
++    if [ "$WPA3_ND_RESULT" = bind ]; then
++      wpa3_networkd_supplicant  # networkd's fallback may just have landed
++      if [ "$WPA3_ND_SUP" != other ]; then
++        wpa3_networkd_keep active "$bound_nd" "$WPA3_ND_SUP" && return 0
++        WPA3_ND_RESULT=$failed_kind
++      fi
++    fi
++    wpa3_networkd_revert "$WPA3_ND_RESULT"
++  }
++
++  # Earlier in this boot the override went back to stock (the finish wrapper, or the launcher's revert): it stays so
++  # until the next boot, and a later launcher run neither binds nor restarts networkd again. The claim decides; the
++  # state alone only when the claim could not be made
++  if [ -e "$claim" ]; then
++    wpa3_networkd_latched
++    echo "WPA3: the networkd override went back to stock in this boot ($WPA3_ND_HELD); it stays so until the next boot"
++    return 0
++  fi
++  if [ -f "$state_path" ]; then
++    { read -r state < "$state_path"; } 2>/dev/null || state=""
++  fi
++  if wpa3_networkd_held "$state"; then
++    echo "WPA3: the networkd override went back to stock in this boot ($state); it stays so until the next boot"
++    return 0
++  fi
++  if ! sys_hash=$(wpa3_sha256 "$sys"); then
++    wpa3_networkd_state inactive hash-error
++    return 0
++  fi
++  # Rows "stock sha256:file:override sha256:service line sha256", one for each runit AGNOS this tree carries an
++  # override for
++  if wpa3_mounted "$sys"; then
++    # A launcher run earlier in this boot bound an override (an overlay update or a restarted session runs the
++    # launcher again). What is bound stays until the next boot: it is checked, without a restart, when this tree pins
++    # the same files, and else left as it is
++    bound_nd=$sys_hash
++    wpa3_networkd_token_clear  # left by a launcher run that ended early: no restart of this run's
++    if wpa3_mounted "$sup_sys"; then
++      bound_sup=$(wpa3_sha256 "$sup_sys") || bound_sup=unreadable
++    fi
++    # shellcheck disable=SC2086
++    for row in $WPA3_NETWORKD_OVERRIDES; do
++      [[ $row =~ $row_re ]] || continue
++      IFS=: read -r stock file sha line_sha <<< "$row"
++      [ "$sha" = "$bound_nd" ] && break
++      stock="" sha=""
++    done
++    if [ -z "$sha" ] || { [ -n "$bound_sup" ] && [ "$bound_sup" != "${WPA3_SUPPLICANT_SHA256:-}" ]; }; then
++      wpa3_networkd_keep active previous-pins "$bound_nd" "${bound_sup:-unbound}" ||
++        echo "WPA3: what was bound over networkd.py went away during this run; nothing changed"
++      return 0
++    fi
++    wpa3_networkd_verify check
++    wpa3_networkd_settle
++    return 0
++  fi
++  # shellcheck disable=SC2086
++  for row in $WPA3_NETWORKD_OVERRIDES; do
++    [[ $row =~ $row_re ]] || continue
++    IFS=: read -r stock file sha line_sha <<< "$row"
++    [ "$sys_hash" = "$stock" ] && break
++    stock="" sha=""
++  done
++  if [ -z "$sha" ]; then
++    wpa3_networkd_state inactive stock-hash
++    return 0
++  fi
++
++  if [ -e "$off" ]; then
++    wpa3_networkd_state inactive off
++    return 0
++  fi
++  if wpa3_refused "$failed" "$sha"; then
++    wpa3_networkd_state inactive retry-limit
++    return 0
++  fi
++  if [ ! -f "$DIR/$file" ] || [ "$(wpa3_sha256 "$DIR/$file")" != "$sha" ]; then
++    wpa3_networkd_state inactive override-hash
++    return 0
++  fi
++  line=$(awk '$1 == "run_service" && $4 == "networkd"' "$services" 2>/dev/null) || line=""
++  case "$line" in
++    *$'\n'*) line="" ;;  # more than one
++  esac
++  if [ -z "$line" ] || [ "$(printf '%s' "$line" | sha256sum | cut -d ' ' -f 1)" != "$line_sha" ]; then
++    wpa3_networkd_state inactive service-line
++    return 0
++  fi
++  existing=""
++  if [ -f "$service/finish" ]; then
++    existing=$(< "$service/finish") || existing=""
++  fi
++  wrapper="#!/bin/bash
++# WPA3 fork: networkd finish wrapper from launch_chffrplus.sh. After an abnormal exit of the override while runsv wants
++# it up, it puts the stock networkd.py and wpa_supplicant back for this boot. Its failure is ignored, and the last line
++# is the stock finish, which always runs. Its own lines are printed when the shell exits, after the stock finish's: last,
++# like those, so a hung log cannot hold kill_all
++$(declare -f wpa3_mounted wpa3_sha256 wpa3_runsv_want wpa3_runit_stopping wpa3_claim wpa3_networkd_finish)
++wpa3_lines=\$(wpa3_networkd_finish $(printf '%q ' "$sys" "$sup_sys" "$sha" "$failed" "$state_path" "${WPA3_MOUNTINFO:-/proc/self/mountinfo}" \
++  "$token" "$claim" "$service/supervise/status" "$proc_root")\"\$@\" 2>&1) || true
++trap '[ -z \"\$wpa3_lines\" ] || printf \"%s\\n\" \"\$wpa3_lines\"' EXIT
++$stock_line"
++  if [ "$existing" != "$wrapper" ]; then
++    case "$existing" in
++      "#!/bin/bash"$'\n'"$stock_line") ;;
++      "#!/bin/bash"$'\n'"# WPA3 fork: networkd finish wrapper"*$'\n'"$stock_line") ;;
++      *)
++        wpa3_networkd_state inactive finish-unknown
++        return 0 ;;
++    esac
++  fi
++
++  # Root's copies, checked after the copy: an update of /data/openpilot cannot change what runs
++  if ! sudo install -d -o root -g root -m 0755 "$run_dir" ||
++     ! sudo install -o root -g root -m 0644 "$DIR/$file" "$run_dir/networkd.py" ||
++     [ "$(wpa3_sha256 "$run_dir/networkd.py")" != "$sha" ]; then
++    wpa3_networkd_state inactive copy
++    return 0
++  fi
++  if ! "$python" -I -B -c 'import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")' "$run_dir/networkd.py" >/dev/null 2>&1; then
++    wpa3_networkd_state inactive compile
++    return 0
++  fi
++  # The fork's wpa_supplicant only together with the override: its fallback lives in the override
++  if [ -n "${WPA3_SUPPLICANT_SHA256:-}" ] && [ -f "$sup_bin" ]; then
++    if [ -f "$fallback" ]; then
++      echo "WPA3: networkd went back to the stock wpa_supplicant in this boot; not binding it again"
++    elif wpa3_refused "$sup_failed" "$WPA3_SUPPLICANT_SHA256"; then
++      echo "WPA3: this wpa_supplicant failed to start or failed three times; not binding it"
++    elif wpa3_mounted "$sup_sys" || [ "$(wpa3_sha256 "$sup_sys")" != "${WPA3_SUPPLICANT_STOCK_SHA256:-}" ]; then
++      echo "WPA3: stock wpa_supplicant differs or is bound over; not binding it"
++    elif [ "$(wpa3_sha256 "$sup_bin")" != "$WPA3_SUPPLICANT_SHA256" ] ||
++         ! sudo install -o root -g root -m 0755 "$sup_bin" "$run_dir/wpa_supplicant" ||
++         [ "$(wpa3_sha256 "$run_dir/wpa_supplicant")" != "$WPA3_SUPPLICANT_SHA256" ]; then
++      echo "WPA3: wpa_supplicant differs from the pin or cannot be copied; not binding it"
++    elif ! "$run_dir/wpa_supplicant" -v >/dev/null 2>&1; then
++      echo "WPA3: wpa_supplicant -v failed; not binding it"
++    else
++      bind_sup=1
++    fi
++  fi
++  if [ "$existing" != "$wrapper" ]; then
++    tmp="$service/.finish.wpa3"
++    if ! printf '%s\n' "$wrapper" | sudo tee "$tmp" >/dev/null || ! sudo chmod 0755 "$tmp" ||
++       ! "${WPA3_BASH:-bash}" -n "$tmp" || ! sudo mv -f "$tmp" "$service/finish"; then
++      sudo rm -f "$tmp" || true
++      wpa3_networkd_state inactive finish-install
++      return 0
++    fi
++  fi
++
++  wpa3_networkd_status "$service"
++  old_pid=$WPA3_ND_PID
++  # The process up now is stock, so its exit at this run's restart is not the override's: a token for the finish
++  # wrapper, written before the bind. None when networkd is not up: its next exit is the override's
++  if [ -z "$old_pid" ]; then
++    wpa3_networkd_token_clear
++  elif ! printf '%s\n' "$old_pid" | sudo tee "$token" >/dev/null; then
++    echo "WPA3: cannot write the networkd restart token"
++  fi
++  if ! sudo mount --bind "$run_dir/networkd.py" "$sys" || [ "$(wpa3_sha256 "$sys")" != "$sha" ]; then
++    wpa3_unbind "$sys" || true
++    wpa3_networkd_token_clear
++    wpa3_networkd_state inactive bind
++    return 0
++  fi
++  bound_nd=$sha
++  if [ -n "$bind_sup" ]; then
++    if sudo mount --bind "$run_dir/wpa_supplicant" "$sup_sys" && [ "$(wpa3_sha256 "$sup_sys")" = "$WPA3_SUPPLICANT_SHA256" ]; then
++      bound_sup=$WPA3_SUPPLICANT_SHA256
++    else
++      wpa3_unbind "$sup_sys" || true
++      echo "WPA3: cannot bind wpa_supplicant; the override runs with the stock one"
++    fi
++  fi
++  sudo sv restart "$service" || echo "WPA3: networkd restart reported a problem; checking it"
++  wpa3_networkd_verify restart "$old_pid"
++  wpa3_networkd_settle
++  wpa3_networkd_token_clear  # whatever happened: the token never outlives this run
++  return 0
++}
++
+ function agnos_init {
+   # TODO: move this to agnos
+   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
+@@ -12,10 +693,13 @@ function agnos_init {
+   # set success flag for current boot slot
+   sudo abctl --set_success
+ 
++  # Before the update check: on a WPA3-only network the download needs the fork's networkd too
++  wpa3_networkd_override
++
+   # Check if AGNOS update is required
+-  if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
++  if [ "$(< "${WPA3_VERSION_PATH:-/VERSION}")" != "$AGNOS_VERSION" ] || wpa3_boot_needed; then
+     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
+-    MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
++    wpa3_update_manifest
+     if "$AGNOS_PY" --verify "$MANIFEST"; then
+       sudo reboot
+     fi
+diff --git a/launch_env.sh b/launch_env.sh
+--- a/launch_env.sh
++++ b/launch_env.sh
+@@ -10,4 +10,11 @@ if [ -z "$AGNOS_VERSION" ]; then
+   export AGNOS_VERSION="21"
+ fi
+ 
++export WPA3_BOOT_TAG="__WPA3_BOOT_TAG__"
++export WPA3_BOOT_HASH="__WPA3_BOOT_HASH__"
++export WPA3_SUPPLICANT_STOCK_SHA256="__WPA3_SUPPLICANT_STOCK_SHA256__"
++export WPA3_INIT="__WPA3_INIT__"
++export WPA3_NETWORKD_OVERRIDES="__WPA3_NETWORKD_OVERRIDES__"
++export WPA3_SUPPLICANT_SHA256="__WPA3_SUPPLICANT_SHA256__"
++
+ export STAGING_ROOT="/data/safe_staging"
+diff --git a/openpilot/system/updated/updated.py b/openpilot/system/updated/updated.py
+--- a/openpilot/system/updated/updated.py
++++ b/openpilot/system/updated/updated.py
+@@ -210,18 +210,45 @@ def handle_agnos_update() -> None:
+   updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
+                           echo -n $AGNOS_VERSION"], OVERLAY_MERGED).strip()
+ 
+-  cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}")
+-  if cur_version == updated_version:
++  wpa3_tag = run(["bash", "-c", 'unset WPA3_BOOT_TAG && source launch_env.sh && echo -n "$WPA3_BOOT_TAG"'], OVERLAY_MERGED).strip()
++  wpa3_hash = run(["bash", "-c", 'unset WPA3_BOOT_HASH && source launch_env.sh && echo -n "$WPA3_BOOT_HASH"'], OVERLAY_MERGED).strip()
++  wpa3_needed = False
++  wpa3_blocked = False
++  if wpa3_tag and wpa3_hash:
++    try:
++      wpa3_needed = wpa3_tag not in Path("/proc/cmdline").read_text().split()
++      try:
++        raw_attempts = Path("/data/wpa3_boot_attempts").read_bytes().replace(b"\x00", b"")
++        attempts = [v for v in raw_attempts.replace(b"\t", b" ").replace(b"\n", b" ").split(b" ") if v]
++      except FileNotFoundError:
++        attempts = []
++      # Read only: the launcher counts attempts immediately before the A/B path.
++      if wpa3_needed and attempts and attempts[0] == wpa3_hash.encode("ascii") and attempts[1:] not in ([b"0"], [b"1"], [b"2"]):
++        cloudlog.warning(f"WPA3 boot retry limit reached for {wpa3_hash}")
++        wpa3_blocked = True
++        wpa3_needed = False
++    except (OSError, ValueError):
++      cloudlog.exception("Unable to check WPA3 boot state; skipping extra boot trigger")
++      wpa3_blocked = wpa3_needed
++      wpa3_needed = False
++
++  cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}; WPA3 boot needed: {wpa3_needed}")
++  if cur_version == updated_version and not wpa3_needed:
+     return
+ 
+   # prevent an openpilot getting swapped in with a mismatched or partially downloaded agnos
+   set_consistent_flag(False)
+ 
+-  cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
++  cloudlog.info(f"Beginning background installation for AGNOS {updated_version}; WPA3 boot needed: {wpa3_needed}")
+ 
+   manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/comma/agnos.json")
+   if not os.path.isfile(manifest_path):  # releases before the openpilot/ move
+     manifest_path = os.path.join(OVERLAY_MERGED, "system/hardware/tici/agnos.json")
++  if cur_version != updated_version and wpa3_blocked:
++    stock_manifest = os.path.join(OVERLAY_MERGED, "openpilot/common/hardware/comma/agnos.stock.json")
++    if Path(stock_manifest).is_file():
++      manifest_path = stock_manifest
++  cloudlog.info(f"AGNOS update manifest: {manifest_path}")
+   target_slot_number = get_target_slot_number()
+   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
+ 

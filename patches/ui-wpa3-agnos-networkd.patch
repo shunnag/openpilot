@@ -1,0 +1,282 @@
+From d85f8076c730a5578260cd7e56e45282b14e2cd4 Mon Sep 17 00:00:00 2001
+From: shunnag <5158650+shunnag@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:00:00 +0900
+Subject: [PATCH] wifi_manager: offer WPA3-only networks while the WPA3 fork's
+ networkd in AGNOS runs
+
+openpilot #39739 moved networkd into AGNOS (openpilot/system/networkd.py is
+gone; wifi_manager.py talks to /run/networkd/socket), so
+ui-wpa3-networkd.patch no longer applies. On AGNOS 21 the fork's launcher
+binds its networkd override over /usr/comma/networkd.py. That copy already
+joins WPA3-only networks with SAE (key_mgmt SAE, ieee80211w 2, the
+passphrase as a hex sae_password) and adds "wpa3_sae": true to every state
+it sends. It passes the scan flags through unchanged, so upstream's
+get_security_type still calls a WPA3-only network unsupported and both UIs
+disable it. This is the WifiManager half of ui-wpa3-networkd.patch with
+ui-wpa3-networkd-marker.patch folded in, and nothing else:
+
+- SAE-only scan results are WPA3 instead of unsupported when the state
+  carries the fork's marker and wpa_supplicant's GET_CAPABILITY auth_alg
+  lists SAE. Only a real reply is cached, for 60 s. Mixed WPA2/WPA3
+  networks stay WPA.
+- sae_only() and the wpa_supplicant control path are local copies of the
+  override's, since there is no openpilot networkd module to import.
+
+Without the marker, or without SAE support, every result is upstream's.
+---
+ .../system/tests/test_wifi_manager_wpa3.py    | 144 ++++++++++++++++++
+ openpilot/system/ui/lib/wifi_manager.py       |  51 ++++++-
+ 2 files changed, 191 insertions(+), 4 deletions(-)
+ create mode 100644 openpilot/system/tests/test_wifi_manager_wpa3.py
+
+diff --git a/openpilot/system/tests/test_wifi_manager_wpa3.py b/openpilot/system/tests/test_wifi_manager_wpa3.py
+new file mode 100644
+index 0000000..5edc10f
+--- /dev/null
++++ b/openpilot/system/tests/test_wifi_manager_wpa3.py
+@@ -0,0 +1,144 @@
++"""WPA3-Personal (SAE) in the UI's security types, from the WPA3 fork. networkd is in AGNOS: the fork's copy of it there
++joins WPA3-only networks with SAE and says so with "wpa3_sae" in its state. Only the standard library, without a device"""
++import importlib.util
++import socket
++import unittest
++from unittest import mock
++
++from openpilot.system.ui.lib import wifi_manager
++from openpilot.system.ui.lib.wifi_manager import SecurityType, get_security_type, parse_scan_results
++
++S = SecurityType
++# BSS flags as wpa_supplicant 2.10 writes them: (flags, upstream's type, the type with SAE support)
++FLAGS = [
++  ("[ESS]", S.OPEN, S.OPEN),
++  ("[WPS][ESS]", S.OPEN, S.OPEN),
++  ("[WPA2-PSK-CCMP][ESS]", S.WPA, S.WPA),
++  ("[WPA-PSK-TKIP][WPA2-PSK-CCMP+TKIP][ESS]", S.WPA, S.WPA),
++  ("[WPA2-PSK+SAE-CCMP][ESS]", S.WPA, S.WPA),  # WPA2/WPA3 transition: stays WPA
++  ("[WPA2-PSK+PSK-SHA256+SAE-CCMP][SAE-H2E][ESS]", S.WPA, S.WPA),
++  ("[WPA2-PSK+SAE+FT/PSK+FT/SAE-CCMP][ESS]", S.WPA, S.WPA),
++  ("[WPA2-PSK-SHA256-CCMP][ESS]", S.WPA, S.WPA),
++  ("[WPA2-PSK+FT/PSK-CCMP][ESS]", S.WPA, S.WPA),
++  ("[WPA2-SAE-CCMP][ESS]", S.UNSUPPORTED, S.WPA3),
++  ("[WPA2-SAE-CCMP][SAE-H2E][ESS]", S.UNSUPPORTED, S.WPA3),
++  ("[WPA2-SAE-CCMP][SAE-H2E][SAE-PK][ESS]", S.UNSUPPORTED, S.WPA3),
++  ("[WPA2-SAE+FT/SAE-CCMP][ESS]", S.UNSUPPORTED, S.WPA3),
++  ("[WPA2-SAE-CCMP-preauth][WPS][ESS]", S.UNSUPPORTED, S.WPA3),
++  ("[WPA2-SAE+FT/PSK-CCMP][ESS]", S.UNSUPPORTED, S.WPA3),  # FT/PSK alone can't be joined, SAE can
++  ("[WPA2-FT/SAE-CCMP][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-FT/SAE-CCMP][SAE-H2E][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-FT/PSK-CCMP][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-EAP-CCMP][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-EAP-SUITE-B-192-GCMP-256][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-OWE-CCMP][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[OWE-TRANS][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[OWE-TRANS-OPEN][ESS]", S.OPEN, S.OPEN),
++  ("[RSN-SAE-CCMP][ESS][MESH]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WPA2-?][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++  ("[WEP][ESS]", S.UNSUPPORTED, S.UNSUPPORTED),
++]
++SAE_ONLY = "[WPA2-SAE-CCMP][SAE-H2E][ESS]"
++TRANSITION = "[WPA2-PSK+SAE-CCMP][ESS]"
++WPA2 = "[WPA2-PSK-CCMP][ESS]"
++FORK = {"wpa3_sae": True}  # what the WPA3 fork's networkd adds to every state it sends
++
++
++def manager() -> wifi_manager.WifiManager:
++  with mock.patch.object(wifi_manager, "Params", None):
++    return wifi_manager.WifiManager()
++
++
++class TestWithoutOpenpilotNetworkd(unittest.TestCase):
++  def test_networkd_is_not_openpilots(self):
++    # openpilot #39739 moved networkd into AGNOS: nothing here may need openpilot.system.networkd
++    self.assertIsNone(importlib.util.find_spec("openpilot.system.networkd"))
++    self.assertEqual(str(wifi_manager.SOCKET), "/run/networkd/socket")
++    self.assertEqual(wifi_manager.CTRL_PATH, "/run/wpa_supplicant/wlan0")
++
++
++class TestSecurityType(unittest.TestCase):
++  def test_types(self):
++    for flags, upstream, with_sae in FLAGS:
++      with self.subTest(flags=flags):
++        self.assertEqual(get_security_type(flags), upstream)
++        self.assertEqual(get_security_type(flags, sae=False), upstream)
++        self.assertEqual(get_security_type(flags, sae=True), with_sae)
++        self.assertEqual(wifi_manager.sae_only(flags), with_sae == S.WPA3)
++
++  def test_strongest_access_point(self):
++    results = [["1", "-80", WPA2, "Net"], ["2", "-50", SAE_ONLY, "Net"], ["3", "-60", SAE_ONLY, "Other"]]
++    for sae, expected in ((False, S.UNSUPPORTED), (True, S.WPA3)):
++      with self.subTest(sae=sae):
++        networks = {n.ssid: n for n in parse_scan_results(results, "weedle", sae)}
++        self.assertEqual(networks["Net"].security_type, expected)
++        self.assertEqual(networks["Other"].security_type, expected)
++        self.assertEqual(networks["weedle"].security_type, S.WPA)
++    self.assertEqual(parse_scan_results(results, None), parse_scan_results(results, None, False))
++
++
++class TestSaeCapability(unittest.TestCase):
++  def ask(self, replies):
++    with mock.patch.object(wifi_manager.socket, "socket") as factory:
++      sock = factory.return_value.__enter__.return_value
++      sock.recv.side_effect = replies
++      return wifi_manager._supports_sae(), factory, sock
++
++  def test_reply_is_cached(self):
++    for reply, expected in ((b"OPEN SHARED LEAP SAE\n", True), (b"OPEN SHARED LEAP\n", False), (b"OPEN NOT_SAE\n", False)):
++      with self.subTest(reply=reply), mock.patch.object(wifi_manager, "_sae_supported", None):
++        supported, factory, sock = self.ask([b"<3>CTRL-EVENT-SCAN-RESULTS ", reply])
++        self.assertIs(supported, expected)
++        factory.assert_called_once_with(socket.AF_UNIX, socket.SOCK_DGRAM)
++        sock.connect.assert_called_once_with(wifi_manager.CTRL_PATH)
++        sock.send.assert_called_once_with(b"GET_CAPABILITY auth_alg")
++        supported, factory, _ = self.ask([b"OPEN"])
++        self.assertIs(supported, expected)
++        factory.assert_not_called()
++
++  def test_failure_is_not_cached(self):
++    for failure in (OSError("no socket"), TimeoutError("timed out"), b"FAIL\n", b""):
++      with self.subTest(failure=failure), mock.patch.object(wifi_manager, "_sae_supported", None):
++        self.assertIs(self.ask([failure])[0], False)
++        self.assertIsNone(wifi_manager._sae_supported)
++        self.assertIs(self.ask([b"OPEN SHARED LEAP SAE"])[0], True)
++
++  def test_reply_expires(self):
++    # networkd goes back to a stock wpa_supplicant without SAE if the fork's fails: the UI has to see that, and the other way around
++    with mock.patch.object(wifi_manager, "_sae_supported", None), mock.patch.object(wifi_manager.time, "monotonic", return_value=1000.) as clock:
++      for later, reply, expected, asked in ((0, b"OPEN SHARED LEAP SAE", True, True), (wifi_manager.SAE_CACHE_TIME - 1, b"OPEN", True, False),
++                                            (2, b"OPEN SHARED LEAP", False, True), (1, b"OPEN SHARED LEAP SAE", False, False),
++                                            (wifi_manager.SAE_CACHE_TIME, b"OPEN SHARED LEAP SAE", True, True),
++                                            (wifi_manager.SAE_CACHE_TIME + 1, OSError("gone"), False, True),  # not the old reply either
++                                            (0, b"OPEN SHARED LEAP SAE", True, True)):
++        clock.return_value += later
++        with self.subTest(at=clock.return_value, reply=reply):
++          supported, factory, _ = self.ask([reply])
++          self.assertIs(supported, expected)
++          self.assertEqual(factory.called, asked)
++
++  def test_asked_only_for_wpa3_only_networks(self):
++    wm = manager()
++    for networks, asked in (([["1", "-50", WPA2, "A"], ["2", "-50", TRANSITION, "B"]], False), ([["1", "-50", SAE_ONLY, "A"]], True)):
++      for supported in (False, True):
++        with self.subTest(networks=networks, supported=supported), mock.patch.object(wifi_manager, "_supports_sae", return_value=supported) as ask:
++          wm._update({**wifi_manager.NO_STATE, "networks": networks, **FORK})
++          self.assertEqual(ask.called, asked)
++          expected = {"A": S.WPA3 if asked and supported else S.UNSUPPORTED if asked else S.WPA, "B": S.WPA}
++          self.assertEqual({n.ssid: n.security_type for n in wm._networks}, {k: v for k, v in expected.items() if any(k == n[3] for n in networks)})
++
++  def test_only_while_the_forks_networkd_runs(self):
++    # AGNOS's stock networkd (before the launcher's override, or after it went back to stock) sends no "wpa3_sae" and joins
++    # with WPA-PSK only, even when wpa_supplicant can do SAE: WPA3-only networks stay unsupported, and nobody asks
++    wm = manager()
++    networks = [["1", "-50", SAE_ONLY, "A"], ["2", "-50", TRANSITION, "B"], ["3", "-50", "[ESS]", "C"]]
++    for marker, expected in (({}, S.UNSUPPORTED), ({"wpa3_sae": False}, S.UNSUPPORTED), ({"wpa3_sae": 1}, S.UNSUPPORTED),
++                             ({"wpa3_sae": "true"}, S.UNSUPPORTED), ({"wpa3_sae": None}, S.UNSUPPORTED), (FORK, S.WPA3)):
++      with self.subTest(marker=marker), mock.patch.object(wifi_manager, "_supports_sae", return_value=True) as ask:
++        wm._update({**wifi_manager.NO_STATE, "networks": networks, **marker})
++        self.assertEqual(ask.called, expected == S.WPA3)
++        self.assertEqual({n.ssid: n.security_type for n in wm._networks}, {"A": expected, "B": S.WPA, "C": S.OPEN})
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/openpilot/system/ui/lib/wifi_manager.py b/openpilot/system/ui/lib/wifi_manager.py
+index 87ead24..a513f86 100644
+--- a/openpilot/system/ui/lib/wifi_manager.py
++++ b/openpilot/system/ui/lib/wifi_manager.py
+@@ -1,5 +1,7 @@
+ import json
++import re
+ import socket
++import time
+ from collections.abc import Callable
+ from dataclasses import dataclass
+ from enum import IntEnum
+@@ -12,11 +14,47 @@ except (ImportError, OSError):
+   Params = None
+ 
+ SOCKET = Path("/run/networkd/socket")  # networkd is in AGNOS
++# the wpa_supplicant AGNOS's networkd starts (ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev): asked whether it can do SAE
++CTRL_PATH = "/run/wpa_supplicant/wlan0"
+ 
+ # what networkd sends
+ NO_STATE = {"ssid": None, "connected": False, "ip": "", "metered": 0, "networks": [], "saved": [], "wrong_password": None,
+             "hotspot": False, "hotspot_password": "", "seen": 0}
+ 
++SAE_CACHE_TIME = 60.  # networkd may go back to a stock wpa_supplicant without SAE
++_sae_supported: tuple[bool, float] | None = None  # the last real reply, and when
++
++
++def _supports_sae() -> bool:
++  """Whether wpa_supplicant and the driver can do SAE (WPA3-Personal). Only a real reply is kept, for a while, so a failed one is asked again"""
++  global _sae_supported
++  if _sae_supported is not None and time.monotonic() < _sae_supported[1] + SAE_CACHE_TIME:
++    return _sae_supported[0]
++  try:
++    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
++      sock.settimeout(0.2)
++      sock.bind("")  # Linux finds a free name
++      sock.connect(CTRL_PATH)
++      sock.send(b"GET_CAPABILITY auth_alg")
++      while (reply := sock.recv(8192).decode("utf-8", "replace").strip()).startswith("<"):
++        pass  # an event, not the reply
++  except OSError:
++    return False
++  if not reply or reply.startswith("FAIL"):
++    return False
++  _sae_supported = ("SAE" in reply.split(), time.monotonic())
++  return _sae_supported[0]
++
++
++def takes_psk(flags: str) -> bool:
++  return "PSK" in flags.replace("FT/PSK", "")  # the driver can't do only 802.11r
++
++
++def sae_only(flags: str) -> bool:
++  """WPA3-Personal without WPA2: the networks the WPA3 fork's networkd in AGNOS joins with SAE. Not FT/SAE alone: the driver can't do only 802.11r"""
++  akms = {akm for rsn in re.findall(r"\[WPA2-([^\]]*)\]", flags) for akm in re.split(r"[+-]", rsn)}
++  return "SAE" in akms and not takes_psk(flags)
++
+ 
+ def normalize_ssid(ssid: str) -> str:
+   return ssid.replace("’", "'")  # for iPhone hotspots
+@@ -56,20 +94,22 @@ class WifiState:
+   status: ConnectStatus = ConnectStatus.DISCONNECTED
+ 
+ 
+-def get_security_type(flags: str) -> SecurityType:
++def get_security_type(flags: str, sae: bool = False) -> SecurityType:
+   if "PSK" in flags.replace("FT/PSK", ""):  # the driver can't do only 802.11r
+     return SecurityType.WPA
++  if sae and sae_only(flags):  # mixed WPA2/WPA3 networks are WPA above: networkd joins them with WPA-PSK
++    return SecurityType.WPA3
+   flags = flags.replace("[OWE-TRANS-OPEN]", "")  # an open network, whose encrypted twin has another name
+   return SecurityType.UNSUPPORTED if "WPA" in flags or "RSN" in flags or "WEP" in flags or "OWE" in flags else SecurityType.OPEN
+ 
+ 
+-def parse_scan_results(results: list[list[str]], tethering_ssid: str | None) -> list[Network]:
++def parse_scan_results(results: list[list[str]], tethering_ssid: str | None, sae: bool = False) -> list[Network]:
+   """The strongest access point of each network"""
+   networks: dict[str, Network] = {}
+   for _, dbm, flags, ssid in sorted(results, key=lambda r: int(r[1])):  # the strongest of a name last
+     strength = round((max(-100, min(-40, int(dbm))) + 100) / 60 * 100)  # NetworkManager's scale
+     if ssid.strip("\0"):
+-      networks[ssid] = Network(ssid, strength, get_security_type(flags), False)
++      networks[ssid] = Network(ssid, strength, get_security_type(flags, sae), False)
+   if tethering_ssid is not None:  # a scan doesn't show it
+     networks[tethering_ssid] = Network(tethering_ssid, 100, SecurityType.WPA, True)
+   return list(networks.values())
+@@ -243,7 +283,10 @@ class WifiManager:
+   def _update(self, state: dict[str, Any]):
+     prev, prev_wrong = self.wifi_state, self._state["wrong_password"]
+     self._state = state
+-    self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None)
++    # ask wpa_supplicant only when there is a WPA3-only network to show, and only while the WPA3 fork's networkd runs: AGNOS's
++    # stock one joins with WPA-PSK only, whatever wpa_supplicant can do
++    sae = state.get("wpa3_sae") is True and any(sae_only(flags) for _, _, flags, _ in state["networks"]) and _supports_sae()
++    self._networks = parse_scan_results(state["networks"], state["ssid"] if state["hotspot"] else None, sae)
+     self._call(self._networks_updated, self.networks)
+     if state["wrong_password"] and prev_wrong == "":  # not from before we were started
+       self._call(self._need_auth, state["wrong_password"])
+-- 
+2.54.0 (Apple Git-157)
+

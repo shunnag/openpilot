@@ -5,14 +5,22 @@ from copy import deepcopy
 import hashlib
 import io
 import json
+import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from boot_fixture import PAGE, boot_image, mutate
 import compose
 import follow_state as fs
+import gates
 import pins
 import test_modem_agnos20 as modem_fixture
+
+# What system_probe.py v3 records for an AGNOS 20.x image: systemd with wpa_supplicant.service, no runit frame. AGNOS
+# after 20.8 needs such a record before a base's overrides are derived (check_activation_probe).
+SYSTEMD_V3 = {"init": "systemd", "wpa_supplicant_unit": True, "stock_networkd_sha256": None, "services_sh_sha256": None,
+              "service_lines": None, "service_frame_sha256": None, "probed_by": "system_probe.py v3"}
 
 
 
@@ -84,11 +92,25 @@ class TestAgnos20Follow(unittest.TestCase):
       rc = pins.main()
     return rc, stdout.getvalue(), stderr.getvalue(), output
 
-  def probe(self, version="20.7", **changes):
-    """Build a probe for the new system with the base's reviewed stock files unless a test changes them."""
+  def gates_cli(self, upstream, *args, pin_file, check=True):
+    """gates.py in-process with this test's state: G10 (and G8) read the probe of the derived system from it."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    argv = ["gates.py", "--repo", str(self.repo), "--upstream", upstream, "--pin-file", str(pin_file), *args]
+    with patch("sys.argv", argv), patch("gates.load", return_value=self.state), patch.dict(os.environ, compose.LFS_ENV), \
+         redirect_stdout(stdout), redirect_stderr(stderr):
+      rc = gates.main()
+    if check and rc:
+      raise AssertionError(f"gates.py failed:\n{stdout.getvalue()}{stderr.getvalue()}")
+    return SimpleNamespace(stdout=stdout.getvalue(), stderr=stderr.getvalue(), returncode=rc)
+
+  def probe(self, version="20.7", v3=True, **changes):
+    """Build a probe for the new system with the base's reviewed stock files unless a test changes them. v3: what
+    system_probe.py v3 records on a systemd image (SYSTEMD_V3); without it the base's v1/v2 record."""
     pin = self.state["manual"][version]
     record = deepcopy(self.state["system_probe"][pin["derived_from"]["system_hash_raw"]])
     record.update(stock_modem_sha256=pin["modem"]["stock_sha256"], modem_service_sha256=pin["modem"]["service_sha256"])
+    if v3:
+      record.update(SYSTEMD_V3)
     record.update(changes)
     for key in [key for key, value in changes.items() if value is ...]:
       del record[key]
@@ -154,11 +176,13 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertEqual(self.calls, [upstream_url("20.9"), self.state["manual"]["20.8"]["derived_from"]["boot_url"]])
     patch_file = compose.ROOT / "patches/apn-auth-nightly-agnos20-nb.patch"
     flags = ("--follow-mode", "off", "--tether", "apply", "--apn", "auto", "--apn-family", "nightly")
-    result = self.cli("gates.py", self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
+    result = self.gates_cli(self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
     for gate in ("G1", "G2", "G3", "G5", "G7", "G9"):
       self.assertIn(f"{gate}: OK:", result.stdout)
     self.assertIn(f"G5: OK: APN patch {patch_file.name} applies cleanly\n", result.stdout)
     self.assertIn("G9: OK: AGNOS-20 APN UI, stdlib modem override and pinned launcher bundle verified\n", result.stdout)
+    self.assertIn("G10: OK: AGNOS 20.9 image runs systemd (probe v3); launcher-wpa3.patch, launcher-modem-agnos20.patch "
+                  "for systemd; no networkd.py in the tree (NetworkManager)\n", result.stdout)
     commit, _ = self.cli("compose.py", self.future_upstream, "--tether", "apply", "--apn", "auto", "--apn-family", "nightly",
                          pin_file=pin_file).stdout.splitlines()
     launch = compose.blob(self.repo, commit, "launch_env.sh")
@@ -176,10 +200,14 @@ class TestAgnos20Follow(unittest.TestCase):
   def test_209_derived_from_207_holds_unless_the_probe_shows_the_reviewed_stock_modem(self):
     self.skip_208()
     other = "e" * 64
+    # AGNOS 20.9 comes after 20.8, so a v1/v2 record (no init system) holds before the modem block is compared.
+    no_init = ("PIN: FAIL: system {} was probed without the init system (system_probe.py {}): AGNOS 20.9 needs a system_probe.py v3 "
+               "record before base pin 20.7's overrides can be derived\n")
     cases = (
       (None, "PIN: FAIL: system image has not been probed\n"),
-      ({"stock_modem_sha256": ..., "modem_service_sha256": ...},
-       f"PIN: FAIL: system {self.system_hash} was probed without the stock modem.py hash (probe v1): the pinned modem block (helper or override) needs review\n"),
+      ({"v3": False, "stock_modem_sha256": ..., "modem_service_sha256": ..., "probed_by": "system_probe.py v1"},
+       no_init.format(self.system_hash, "v1")),
+      ({"v3": False}, no_init.format(self.system_hash, "v2")),
       ({"stock_modem_sha256": other},
        "PIN: FAIL: stock /usr/comma/modem.py changed since the base pin: the pinned modem block (helper or override) needs review\n"),
       ({"modem_service_sha256": other},
@@ -237,9 +265,10 @@ class TestAgnos20Follow(unittest.TestCase):
     for family in ("nightly", "release"):
       with self.subTest(family=family):
         flags = ("--follow-mode", "off", "--tether", "apply", "--apn", "auto", "--apn-family", family)
-        result = self.cli("gates.py", self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
-        for gate in ("G1", "G2", "G3", "G5", "G7", "G9"):
+        result = self.gates_cli(self.future_upstream, "--skip-download", *flags, pin_file=pin_file)
+        for gate in ("G1", "G2", "G3", "G5", "G7", "G9", "G10"):
           self.assertIn(f"{gate}: OK:", result.stdout)
+        self.assertIn("launcher-apn-helper-agnos20.patch for systemd", result.stdout)
         patch_name = f"apn-auth-{family}-agnos20-helper.patch"
         self.assertIn(f"G5: OK: APN patch {patch_name} applies cleanly\n", result.stdout)
         self.assertIn(f"G9: OK: AGNOS 20.9 APN UI with pinned APN-auth helper {helper['sha256'][:9]}; stock modem.py contract "
@@ -295,10 +324,10 @@ class TestAgnos20Follow(unittest.TestCase):
         patch_file = compose.ROOT / f"patches/apn-auth-{family}-agnos20.patch"
         self.assertEqual(compose.select_apn_patch(self.repo, upstream, family), patch_file)
         flags = ("--follow-mode", "off", "--apn", "auto", "--apn-family", family)
-        result = self.cli("gates.py", upstream, "--skip-download", *flags, pin_file=pin_file)
-        for gate in ("G1", "G2", "G3", "G5", "G7", "G9"):
+        result = self.gates_cli(upstream, "--skip-download", *flags, pin_file=pin_file)
+        for gate in ("G1", "G2", "G3", "G5", "G7", "G9", "G10"):
           self.assertIn(f"{gate}: OK:", result.stdout)
-        self.assertIn("G8: WARN: system image has not been probed", result.stdout)
+        self.assertIn("G8: WARN:", result.stdout)
         self.assertIn(f"G5: OK: APN patch {patch_file.name} applies cleanly", result.stdout)
         commit, _ = self.cli("compose.py", upstream, "--apn", "auto", "--apn-family", family,
                              pin_file=pin_file).stdout.splitlines()
@@ -348,6 +377,8 @@ class TestAgnos20Follow(unittest.TestCase):
     self.assertEqual(sorted(("20.2", "20.10", "20.1"), key=pins.version_key), ["20.1", "20.2", "20.10"])
     for version in ("20.10", "20.11"):
       self.state["manual"][version] = deepcopy(self.state["manual"]["20.2"])
+      # Pins for AGNOS after 20.8 must name their init system.
+      self.state["manual"][version]["init"] = "systemd"
       self.set_base_stock(version, self.base)
     changed = mutate(self.base, PAGE + 12)
     self.set_base_stock("20.11", changed)

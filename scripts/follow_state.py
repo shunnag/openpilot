@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from compose import ROOT, utc_time, validate_pin, validate_supplicant
+from compose import ROOT, init_implied, pin_init, utc_time, validate_pin, validate_supplicant
 
 MODES = ("off", "dryrun", "state", "on")
 BRANCHES = ("nightly", "nightly-chestnut", "release-mici-staging", "release-tizi-staging")
@@ -15,6 +15,13 @@ STATE_FILES = ("pins", "status", "system_probe", "supplicants")
 SHA256 = r"[0-9a-f]{64}"
 # system_probe.py v2 also records the stock modem helper and its unit (null: the image has none); v1 records lack them.
 PROBE_MODEM_KEYS = ("stock_modem_sha256", "modem_service_sha256")
+# system_probe.py v3 (AGNOS 21: runit, package changelogs deleted) adds the init system, wpa_supplicant's unit, comma's
+# networkd.py and services.sh, the networkd and modem service lines and the runit frame. A v3 record carries every v2
+# and v3 key; its changelog_head may be null. v1/v2 records stay valid.
+PROBE_V3_KEYS = ("init", "wpa_supplicant_unit", "stock_networkd_sha256", "services_sh_sha256", "service_lines",
+                 "service_frame_sha256")
+PROBE_INITS = ("systemd", "runit", "unknown")
+PROBE_SERVICES = ("networkd", "modem")
 RELEASE = r"agnos-[0-9]+(?:\.[0-9]+)*-wpa3\.([1-9][0-9]*)"
 TAG = r"wpa3\.sae=([1-9][0-9]*)"
 
@@ -209,14 +216,30 @@ def validate(state):
   for digest, probe in state['system_probe'].items():
     match(SHA256, digest, 'system hash')
     keys(probe, ('stock_wpa_sha256', 'dpkg_version', 'changelog_head', 'probed_by', 'kernel_modules_present'), 'probe',
-         PROBE_MODEM_KEYS)
+         PROBE_MODEM_KEYS + PROBE_V3_KEYS)
+    v3 = any(key in probe for key in PROBE_V3_KEYS)
+    require(not v3 or all(key in probe for key in PROBE_MODEM_KEYS + PROBE_V3_KEYS), 'invalid probe keys (v3 needs every v2 and v3 key)')
     match(SHA256, probe['stock_wpa_sha256'], 'stock wpa hash')
-    for key in PROBE_MODEM_KEYS:
+    for key in (*PROBE_MODEM_KEYS, 'stock_networkd_sha256', 'services_sh_sha256', 'service_frame_sha256'):
       if probe.get(key) is not None:
         match(SHA256, probe[key], f'probe.{key}')
-    for key in ('dpkg_version', 'changelog_head', 'probed_by'):
+    for key in ('dpkg_version', 'probed_by'):
       nonempty(probe[key], f'probe.{key}')
+    if not v3 or probe['changelog_head'] is not None:
+      nonempty(probe['changelog_head'], 'probe.changelog_head')
     require(type(probe['kernel_modules_present']) is bool, 'invalid kernel_modules_present')
+    if v3:
+      require(probe['init'] in PROBE_INITS, 'invalid probe.init')
+      require(type(probe['wpa_supplicant_unit']) is bool, 'invalid probe.wpa_supplicant_unit')
+      lines = probe['service_lines']
+      if lines is not None:
+        keys(lines, PROBE_SERVICES, 'probe.service_lines')
+        for name, line in lines.items():
+          if line is not None:
+            nonempty(line, f'probe.service_lines.{name}')
+            require(line.startswith('run_service '), f'invalid probe.service_lines.{name}')
+      require(probe['services_sh_sha256'] is not None or (lines is None and probe['service_frame_sha256'] is None),
+              'probe service lines or frame without services.sh')
   require(isinstance(state['supplicants'], dict), 'supplicants must be an object')
   for digest, entry in state['supplicants'].items():
     match(SHA256, digest, 'stock supplicant hash')
@@ -425,13 +448,67 @@ def follow_exit(needed, mode, policy, status):
   raise ValueError(f'unknown follow kind {needed.kind}')
 
 
-def check_modem_probe(modem, system_hash, state):
-  """A derived pin keeps its base's modem block (the APN-auth helper, a modem.py override or "override": "none")
-  only on a system whose probed stock modem.py and modem.service are the ones that block was reviewed for.
-  Anything else holds (fail closed)."""
+def service_line_sha256(line):
+  """What a runit pin records for a service: the SHA-256 of its run_service line in services.sh, without the newline."""
+  return hashlib.sha256(line.encode()).hexdigest()
+
+
+def check_activation_probe(base, pin, version, system_hash, state):
+  """A derived pin carries its base's overrides and launcher forms, reviewed for one init system (pin "init"; absent
+  means systemd). They can activate only on an image that runs it, so a probe that shows another init system holds,
+  in every follow mode and whether or not the base has a modem block. Images of AGNOS up to 20.8 run systemd: there a
+  v1/v2 record, or none (as before; a modem block still needs one), is enough for a base without an explicit init.
+  Anything later needs a system_probe.py v3 record: a missing one is requested (state/on) like any probe."""
+  init = pin_init(pin)
+  implied = 'init' not in pin and init_implied(version)
+  probe = state['system_probe'].get(system_hash)
+  if probe is None:
+    if implied:
+      return
+    raise FollowNeeded('probe', system_hash, 'system image has not been probed')
+  found = probe.get('init')
+  if found is None:
+    require(implied, f"system {system_hash} was probed without the init system ({probe['probed_by']}): AGNOS {version} needs a "
+                     f"system_probe.py v3 record before base pin {base}'s overrides can be derived")
+    return
+  require(found == init, f"AGNOS {version} runs {found}; base pin {base} was reviewed for {init}: "
+                         "the overrides cannot activate, a manual pin is needed")
+
+
+def runit_probe_changes(probe, system_hash, service, stock, frame, block):
+  """Names of what differs between a v3 probe and a runit pin's block for one service (stock file, service line,
+  services.sh frame). A v1/v2 record cannot show them, so it holds."""
+  require(all(key in probe for key in PROBE_V3_KEYS),
+          f'system {system_hash} was probed without the runit service frame (probe v1/v2): the pinned {block} block needs review')
+  line = (probe['service_lines'] or {}).get(service)
+  return [name for name, same in (
+    (f'/usr/comma/{service}.py', probe['stock_' + service + '_sha256'] == stock['stock_sha256']),
+    (f'{service} service line', 'service_line_sha256' not in stock
+     or (line is not None and service_line_sha256(line) == stock['service_line_sha256'])),
+    ('services.sh frame', probe['service_frame_sha256'] is not None and probe['service_frame_sha256'] == frame)) if not same]
+
+
+def check_networkd_probe(networkd, system_hash, state, frame):
+  """A derived runit pin keeps its base's networkd block only on a system whose probed stock networkd.py, networkd
+  service line and services.sh frame are the reviewed ones. Anything else holds (fail closed)."""
   probe = state['system_probe'].get(system_hash)
   if probe is None:
     raise FollowNeeded('probe', system_hash, 'system image has not been probed')
+  changed = runit_probe_changes(probe, system_hash, 'networkd', networkd, frame, 'networkd')
+  require(not changed, f'stock {" and ".join(changed)} changed since the base pin: the pinned networkd block needs review')
+
+
+def check_modem_probe(modem, system_hash, state, init='systemd', frame=None):
+  """A derived pin keeps its base's modem block (the APN-auth helper, a modem.py override or "override": "none")
+  only on a system whose probed stock modem.py and modem service (modem.service on systemd; the run_service line and
+  the services.sh frame on runit) are the ones that block was reviewed for. Anything else holds (fail closed)."""
+  probe = state['system_probe'].get(system_hash)
+  if probe is None:
+    raise FollowNeeded('probe', system_hash, 'system image has not been probed')
+  if init == 'runit':
+    changed = runit_probe_changes(probe, system_hash, 'modem', modem, frame, 'modem')
+    require(not changed, f'stock {" and ".join(changed)} changed since the base pin: the pinned modem block (helper or override) needs review')
+    return
   require(all(key in probe for key in PROBE_MODEM_KEYS),
           f'system {system_hash} was probed without the stock modem.py hash (probe v1): the pinned modem block (helper or override) needs review')
   changed = [name for name, key, pinned in (('/usr/comma/modem.py', 'stock_modem_sha256', 'stock_sha256'),

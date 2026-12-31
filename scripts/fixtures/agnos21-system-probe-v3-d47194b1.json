@@ -1,0 +1,20 @@
+{
+  "hash": "c6845c51d6f2eb8e7394b0457ac00cbff1a176eb5fd1b5e1477844f58a2950db",
+  "hash_raw": "d47194b1834241cb82fdec6c01cf785f7090652995fd30e3ed1c4f352e2abe88",
+  "stock_wpa_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd",
+  "dpkg_version": "2:2.10-21ubuntu0.4",
+  "changelog_head": null,
+  "kernel_modules_present": false,
+  "stock_modem_sha256": "6c999eace4b192cb513d57f9086755a0db44afbfc241761d0bb90619f2930ef4",
+  "modem_service_sha256": null,
+  "init": "runit",
+  "wpa_supplicant_unit": false,
+  "stock_networkd_sha256": "67609fc716b859e4e4f3ab4f33807986589edba19cff6fa310885e1776930363",
+  "services_sh_sha256": "dcb0bf4b5853f5b4387d45e3573662f6fb05a21e9c938824001d3fd2bc90e225",
+  "service_lines": {
+    "networkd": "run_service background root networkd /usr/bin/python3 -IB /usr/comma/networkd.py",
+    "modem": "run_service background comma modem /usr/bin/python3 -u /usr/comma/modem.py"
+  },
+  "service_frame_sha256": "59a9372e2cff3663ca8c06da7082ff101224c31454c7a9f60a4f9e662f13de3d",
+  "probed_by": "system_probe.py v3"
+}

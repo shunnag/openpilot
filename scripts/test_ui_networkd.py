@@ -56,7 +56,9 @@ class TestUiNetworkdPatch(NetworkdHelpers, unittest.TestCase):
       self.assertEqual(compose.git(self.repo, "hash-object", str(FIXTURE / Path(path).name)).decode().strip(), oid, path)
 
   def test_registered_after_the_old_forms_with_narrow_paths(self):
-    self.assertEqual(compose.UI_PATCHES, (compose.UI_PATCH, compose.UI_WORKER_PATCH, compose.UI_NETWORKD_PATCH))
+    # ui-wpa3-agnos-networkd.patch (networkd in AGNOS, test_agnos21_final.py) comes after this form
+    self.assertEqual(compose.UI_PATCHES, (compose.UI_PATCH, compose.UI_WORKER_PATCH, compose.UI_NETWORKD_PATCH,
+                                          compose.UI_AGNOS_NETWORKD_PATCH))
     data = compose.UI_NETWORKD_PATCH.read_bytes()
     self.assertTrue(data.startswith(b"From "))
     self.assertIn(b"\nFrom: shunnag <5158650+shunnag@users.noreply.github.com>\n", data)
@@ -87,7 +89,7 @@ class TestUiNetworkdPatch(NetworkdHelpers, unittest.TestCase):
             compose.git(self.repo, "apply", "--cached", "--check", *reverse, str(compose.UI_NETWORKD_PATCH), env=env)
         self.assertFalse(compose.networkd_nat(self.repo, env))
 
-  def test_compose_hashes_the_live_composer(self):
+  def test_compose_uses_the_frozen_networkd_composer_digest(self):
     upstream = self.networkd_variant()
     result = self.cli("gates.py", upstream, "--skip-download")
     self.assertIn("G5: OK: UI patch ui-wpa3-networkd.patch applies cleanly\n", result.stdout)
@@ -104,9 +106,10 @@ class TestUiNetworkdPatch(NetworkdHelpers, unittest.TestCase):
     inputs, payload = self.payload(upstream, self.resolved)
     launcher = compose.select_launcher_patch(self.repo, upstream)
     self.assertEqual(payload["patches"], {launcher.name: sha(launcher), compose.UI_NETWORKD_PATCH.name: sha(compose.UI_NETWORKD_PATCH)})
-    self.assertEqual(payload["compose.py"], sha(Path(compose.__file__)))
+    # Frozen at the composer that composed a3acfa9ed (sha256 cfad04b0...), so a later compose.py edit keeps the identity.
+    self.assertEqual(payload["compose.py"], compose.NETWORKD_COMPOSE_SHA256)
     with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
-      self.assertNotEqual(compose.compose_inputs(self.repo, upstream, self.resolved), inputs)
+      self.assertEqual(compose.compose_inputs(self.repo, upstream, self.resolved), inputs)
       # Trees that take the old forms keep their frozen composer digest.
       self.assertEqual(compose.compose_inputs(self.repo, self.upstream, self.resolved), self.inputs)
 
@@ -143,7 +146,7 @@ class TestUiNetworkdAgnos20(NetworkdHelpers, unittest.TestCase):
         commit, inputs = compose.compose(self.repo, upstream, resolved, "apply", "auto", family)
         new_inputs, payload = self.payload(upstream, resolved, "apply", "auto", family)
         self.assertEqual(new_inputs, inputs)
-        self.assertEqual(payload["compose.py"], sha(Path(compose.__file__)))
+        self.assertEqual(payload["compose.py"], compose.NETWORKD_COMPOSE_SHA256)
         self.assertEqual((payload["tether"], payload["tether_patch"]), ("apply", compose.TETHER_NETWORKD))
         self.assertNotIn("tether_patch_name", payload)
         self.assertEqual(set(payload["patches"]), {compose.LAUNCHER_NOPERM_PATCH.name, compose.UI_NETWORKD_PATCH.name})
@@ -167,7 +170,7 @@ class TestUiNetworkdAgnos20(NetworkdHelpers, unittest.TestCase):
         self.assertEqual(self.cli("compose.py", upstream, "--tether", "apply", "--apn", "auto", "--apn-family", family, "--inputs-only",
                                   pin_file=pin_file).stdout.strip(), inputs)
         with patch.object(compose, "__file__", str(compose.ROOT / "scripts/gates.py")):
-          self.assertNotEqual(compose.compose_inputs(self.repo, upstream, resolved, "apply", "auto", family), inputs)
+          self.assertEqual(compose.compose_inputs(self.repo, upstream, resolved, "apply", "auto", family), inputs)
           _, frozen = self.payload(old, resolved, "apply", "auto", family)
           self.assertEqual(frozen, old_payload)
 

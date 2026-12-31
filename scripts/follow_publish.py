@@ -20,7 +20,7 @@ import tempfile
 
 import bootimg
 from boot_download import MAX_BOOT_SIZE, fetch_boot
-from compose import manifest_other_partitions, utc_time, validate_pin
+from compose import init_implied, manifest_other_partitions, utc_time, validate_pin
 import follow_state as fs
 from follow_git import StateWriter
 import kernel_assemble as assembly
@@ -341,6 +341,21 @@ def tested_entry(provenance, actor, device, note, at):
           'stock_boot_url': pin['derived_from']['boot_url']}
 
 
+def auto_pin_init(version, probe):
+  """The init system an automatic pin for this AGNOS version names: None up to 20.8 (systemd, implied), else the
+  system_probe.py v3 record's. Holds without a v3 record, and for runit: a runit pin needs a reviewed networkd
+  override, which only a manual pin carries."""
+  if init_implied(version):
+    return None
+  init = (probe or {}).get('init')
+  require(init is not None, f'AGNOS {version}: no system_probe.py v3 record of its system image, so an automatic pin '
+          'cannot name its init system')
+  require(init != 'runit', f'AGNOS {version} runs runit: an automatic pin cannot carry the networkd override; '
+          'a manual pin is needed')
+  require(init == 'systemd', f'AGNOS {version} runs {init}: an automatic pin is only for systemd')
+  return init
+
+
 class Publisher:
   def __init__(self, github, writer, gate, run_url):
     self.gh, self.writer, self.gate, self.run_url = github, writer, gate, run_url
@@ -406,6 +421,9 @@ class Publisher:
                     'recipe_sha256': recipe, 'patchset_sha256': patchset, 'baseline_release': item['baseline_release'],
                     'baseline_kernel_commit': item['baseline_commit'], 'gate_version': self.gate,
                     'provenance_sha256': None, 'run_url': self.run_url, 'published_at': None}}
+    init = auto_pin_init(item['version'], state['system_probe'].get(pin['derived_from']['system_hash_raw']))
+    if init is not None:
+      pin['init'] = init
     dest.mkdir(parents=True)
     for label, offset in (('boot', 0), ('revert', 1)):
       meta = facts[label]
@@ -642,6 +660,9 @@ class Publisher:
         self.gh.edit(draft, name='ABANDONED: ' + (draft.get('name') or draft['tag_name']))
     patchset, recipe = recipe_identity(state['policy'])
     key = idempotency_key(target['stock'], facts['candidate']['commit'], patchset, recipe, self.gate)
+    # Before any tag is reserved: AGNOS after 20.8 needs a v3 probe, and a runit image holds until a manual pin exists.
+    system = next(x['hash_raw'] for x in item['manifest'] if x['name'] == 'system')
+    auto_pin_init(item['version'], state['system_probe'].get(system))
     reservation = self.reserve(target, key)
     with tempfile.TemporaryDirectory(prefix='follow-draft-') as tmp:
       directory = Path(tmp) / 'assets'

@@ -31,7 +31,15 @@ UI_PATCH = ROOT / "patches/ui-wpa3.patch"
 UI_WORKER_PATCH = ROOT / "patches/ui-wpa3-worker.patch"
 # WPA3 for #39719's networkd, which replaced NetworkManager: WifiManager's security types and networkd's SAE networks.
 UI_NETWORKD_PATCH = ROOT / "patches/ui-wpa3-networkd.patch"
-UI_PATCHES = (UI_PATCH, UI_WORKER_PATCH, UI_NETWORKD_PATCH)
+# WPA3 for trees whose networkd is in AGNOS (#39739 deleted openpilot/system/networkd.py; WifiManager talks to
+# /run/networkd/socket): WifiManager's security types only, with the marker form's check folded in. The pinned AGNOS
+# networkd override (runit pins) joins WPA3-only networks with SAE and adds the marker; nothing else in the tree changes.
+UI_AGNOS_NETWORKD_PATCH = ROOT / "patches/ui-wpa3-agnos-networkd.patch"
+UI_AGNOS_NETWORKD_TEST = "openpilot/system/tests/test_wifi_manager_wpa3.py"
+UI_PATCHES = (UI_PATCH, UI_WORKER_PATCH, UI_NETWORKD_PATCH, UI_AGNOS_NETWORKD_PATCH)
+# Stacked on ui-wpa3-networkd.patch for runit pins only: AGNOS's stock networkd joins with WPA-PSK only, so WifiManager
+# offers WPA3-only networks only while the state carries the fork's networkd marker ("wpa3_sae": true).
+UI_NETWORKD_MARKER_PATCH = ROOT / "patches/ui-wpa3-networkd-marker.patch"
 TETHER_PATCH = ROOT / "patches/tethering-nat.patch"
 # The same NAT rule changes for #39339's set_tethering_active (shared request worker, threading.Timer).
 TETHER_WORKER_PATCH = ROOT / "patches/tethering-nat-worker.patch"
@@ -45,6 +53,24 @@ NETWORKD_NAT_LINES = (
 )
 TETHER_NETWORKD = "networkd"
 TETHER_NETWORKD_RESULT = "not needed (networkd adds the NAT rule)"
+# runit pins: networkd is in AGNOS. The pinned override (reviewed stock + the fork's patch) puts the hotspot address on
+# wlan0 and turns on forwarding when the hotspot shares the connection; AGNOS's /etc/iptables/rules.v4 holds the
+# MASQUERADE rule for that network. These are the override's reviewed lines; a runit tree whose override has them takes
+# no form. Anything else holds.
+AGNOS_NETWORKD_NAT_LINES = (
+  'HOTSPOT_IP = "192.168.43.1"  # /etc/iptables/rules.v4 has its network',
+  'IP_FORWARD = Path("/proc/sys/net/ipv4/ip_forward")',
+)
+AGNOS_NETWORKD_NAT_BLOCK = '''def start_hotspot(share: bool) -> subprocess.Popen | None:
+  if not run("ip", "addr", "replace", f"{HOTSPOT_IP}/24", "dev", IFACE):
+    return None
+  if share:
+    IP_FORWARD.write_text("1")
+'''
+TETHER_AGNOS_NETWORKD = "agnos-networkd"
+TETHER_AGNOS_NETWORKD_RESULT = "not needed (AGNOS networkd and its iptables rules add the NAT)"
+# A pin's WPA3 boot that is not built yet: every boot hash is this. load_pin and pins.py hold such a pin (fail closed).
+PLACEHOLDER_SHA256 = "0" * 64
 APN_PATCHES = (
   ROOT / "patches/apn-auth-release.patch", ROOT / "patches/apn-auth-nightly.patch",
   ROOT / "patches/apn-auth-nightly-v0113.patch",
@@ -62,6 +88,17 @@ MODEM_ALLOWED_IMPORTS = frozenset({
   "collections", "contextlib", "csv", "enum", "fcntl", "glob", "ipaddress", "json", "logging",
   "os", "re", "select", "signal", "string", "struct", "subprocess", "tempfile", "termios", "time",
 })
+# runit pins (AGNOS 21 and later): the modem override is "reviewed stock + patch", like the networkd override, and has its
+# own launcher form, stacked on launcher-wpa3-runit.patch. Stock 21's modem.py imports pathlib, so only its allowlist has it.
+MODEM_RUNIT_LAUNCHER_PATCH = ROOT / "patches/launcher-modem-runit.patch"
+MODEM_RUNIT_KEYS = frozenset({"path", "sha256", "stock_sha256", "patch", "service_line_sha256"})
+MODEM_RUNIT_ALLOWED_IMPORTS = MODEM_ALLOWED_IMPORTS | {"pathlib"}
+# The AGNOS file the modem patch applies to, as its a/ and b/ paths name it.
+MODEM_PATCH_TARGET = "userspace/root/usr/comma/modem.py"
+# The override's line that puts the fork's marker in every state it publishes; the runit launcher waits for it.
+MODEM_FORK_MARKER = '    self.S["fork_apn_auth"] = AUTH_PROTOCOLS.get(self._auth[0], "none") if self._auth is not None else "none"'
+# launch_env.sh values of the runit modem launcher: WPA3_MODEM_<name>, from the pin's modem block.
+MODEM_RUNIT_VALUES = (("STOCK_SHA256", "stock_sha256"), ("SERVICE_LINE_SHA256", "service_line_sha256"), ("SHA256", "sha256"))
 # Preserve the pre-AGNOS-20 input identity, including the old composer digest.
 # Changing the composer must not trigger a rebuild of any AGNOS 19.9 tree.
 LEGACY_COMPOSE_SHA256 = "01da873d5ba539bbbeec1ecaccc6208f5c80ae41cc0f7f290bf6b92bcca7a156"
@@ -81,6 +118,9 @@ NOPERM_COMPOSE_SHA256 = "7b090469a455044f60824e1f9911ffaa37f73bfda6653855acd421a
 MODEM_NONE_COMPOSE_SHA256 = "ea45c17d0d115d6d38e5947c589ba89105ed996640e8ab7455a5478a18562980"
 # Preserve f3267bea8's identity for the APN-auth helper selection (AGNOS 20.7), hashed live until this composer change.
 HELPER_COMPOSE_SHA256 = "d39f5c11d6b4d96283a1aa6cd6ffbf4773b121e98c9274d86ae3c624e249a118"
+# Preserve the networkd form's identity (ui-wpa3-networkd.patch, openpilot #39719): the composer that composed a3acfa9ed
+# for upstream 9d2c41b2f, hashed live until this change.
+NETWORKD_COMPOSE_SHA256 = "cfad04b011be451a1d92ddedadae9171b6bb626be2b38cda587d1327338a1ca6"
 # An AGNOS >= 20 pin may record that it ships no modem override: stock modem.py runs, the APN-auth UI is left out,
 # and the modem launcher only reports "inactive unpinned". The hashes record the stock files this was decided for.
 MODEM_NONE_KEYS = frozenset({"override", "stock_sha256", "service_sha256"})
@@ -93,6 +133,42 @@ APN_HELPER_PATCHES = {
   "nightly": (ROOT / "patches/apn-auth-nightly-agnos20-helper.patch",),
   "release": (ROOT / "patches/apn-auth-release-agnos20-helper.patch", ROOT / "patches/apn-auth-release-agnos20-helper-expmode.patch"),
 }
+# The init system a pin's overrides and launcher forms were reviewed for. AGNOS up to 20.8 runs systemd; AGNOS 21
+# (agnos-builder f46029dac first, b96a418af as released) runs runit, starts /usr/comma/networkd.py itself and has no
+# systemctl or modem.service.
+# A pin without "init" means systemd, which only pins reviewed for AGNOS up to 20.8 may leave implied.
+INITS = ("systemd", "runit")
+INIT_IMPLIED_UNTIL = (20, 8)
+# Every launcher form the composer applies, by the init system it was written for (systemctl, units, drop-ins).
+# G10 holds a tree whose selected forms are not registered for its pin's init system.
+# runit pins take launcher-wpa3-runit.patch, chosen by the pin's init system: it applies wherever the noperm form does.
+LAUNCHER_RUNIT_PATCH = ROOT / "patches/launcher-wpa3-runit.patch"
+RUNIT_LAUNCHER_PATCHES = (LAUNCHER_RUNIT_PATCH,)
+LAUNCHER_INIT = {patch.name: "systemd" for patch in (*LAUNCHER_PATCHES, MODEM_LAUNCHER_PATCH, APN_HELPER_LAUNCHER_PATCH)}
+LAUNCHER_INIT.update({patch.name: "runit" for patch in (*RUNIT_LAUNCHER_PATCHES, MODEM_RUNIT_LAUNCHER_PATCH)})
+# The modem block names the stock service it was reviewed with: modem.service's hash (systemd) or the hash of the
+# run_service line for modem in /usr/comma/services.sh (runit).
+MODEM_SERVICE_KEY = {"systemd": "service_sha256", "runit": "service_line_sha256"}
+# runit pins: the AGNOS networkd override ("stock reference + patch") or a recorded decision to ship none. G10 refuses
+# the latter: without the override WPA3-only networks do not work.
+NETWORKD_KEYS = frozenset({"path", "sha256", "stock_sha256", "patch", "service_line_sha256"})
+NETWORKD_NONE_KEYS = frozenset({"override", "stock_sha256"})
+NETWORKD_OVERRIDE_PATH = "wpa3/networkd.py"
+# Literal lines of the SAE change (ui-wpa3-networkd.patch, client_settings); G10 looks for them in the copy that runs.
+NETWORKD_SAE_MARKERS = ('"key_mgmt": "SAE"', '"sae_password": password.encode().hex()')
+# The AGNOS override's line that tells the launcher and the UI that the fork's networkd runs.
+NETWORKD_FORK_MARKER = '    state["wpa3_sae"] = True'
+NETWORKD_ALLOWED_IMPORTS = frozenset({
+  "configparser", "contextlib", "ctypes", "dataclasses", "fcntl", "glob", "hashlib", "ipaddress", "json", "logging", "os",
+  "pathlib", "re", "secrets", "select", "shutil", "socket", "struct", "subprocess", "time", "urllib.parse", "uuid",
+})
+# The AGNOS file the networkd patch applies to, as its a/ and b/ paths name it.
+NETWORKD_PATCH_TARGET = "userspace/root/usr/comma/networkd.py"
+# launch_env.sh values of the runit launcher: WPA3_INIT, the override table (one "stock:file:sha256:service line sha256"
+# row per runit AGNOS the tree carries an override for) and the fork wpa_supplicant's SHA-256 for root's copy.
+RUNIT_ROW = r"[0-9a-f]{64}:wpa3/[A-Za-z0-9_-][A-Za-z0-9_.-]*:[0-9a-f]{64}:[0-9a-f]{64}"
+RUNIT_VALUES = (("WPA3_INIT", r"(?:runit)?"), ("WPA3_NETWORKD_OVERRIDES", r"(?:" + RUNIT_ROW + r"(?: " + RUNIT_ROW + r")*)?"),
+                ("WPA3_SUPPLICANT_SHA256", r"(?:[0-9a-f]{64})?"))
 APN_HELPER_ALLOWED_IMPORTS = frozenset({"csv", "errno", "fcntl", "hashlib", "json", "os", "select", "sys", "termios", "time"})
 # Every AT command the helper may send: exact strings, and f-strings by their first literal part.
 APN_HELPER_AT = frozenset({"AT", "AT+CGAUTH?", "AT+QNETDEVSTATUS?", "AT+CFUN=1,1", 'AT+CGAUTH=1,0,"",""', "AT+QICSGP=1",
@@ -124,6 +200,7 @@ UI_ALLOWED = {
   "openpilot/system/ui/lib/tests/test_security_type.py",
   NETWORKD_PATH,
   "openpilot/system/tests/test_networkd_wpa3.py",
+  UI_AGNOS_NETWORKD_TEST,
 }
 SUPPLICANT_FILES = {
   "wpa3/wpa_supplicant": ("path", "100755"),
@@ -238,7 +315,30 @@ def pin_description(resolved):
   return f"{resolved['mode']} {resolved['version']}{base}"
 
 
-def validate_pin(version, pin, repository=None):
+def version_tuple(version):
+  return tuple(map(int, version.split(".")))
+
+
+def init_implied(version):
+  """True for an AGNOS version whose image may be taken to run systemd without a record saying so."""
+  return version_tuple(version) <= INIT_IMPLIED_UNTIL
+
+
+def pin_init(pin):
+  return pin.get("init", "systemd")
+
+
+def launcher_init_problem(patches, init):
+  """The launcher forms among patches that are not registered for init, as a sentence; None if all are."""
+  wrong = [patch.name for patch in patches if LAUNCHER_INIT.get(patch.name) != init]
+  if not wrong:
+    return None
+  kinds = sorted({LAUNCHER_INIT.get(name, "no registered init system") for name in wrong})
+  return f"{', '.join(wrong)} {'is' if len(wrong) == 1 else 'are'} for {' and '.join(kinds)}"
+
+
+def validate_pin(version, pin, repository=None, *, reviewed=None):
+  """reviewed: the version the pin was reviewed for, when it differs from version (a derived pin's base)."""
   def require(value, keys, prefix=""):
     if not isinstance(value, dict):
       raise ValueError(f"pin {version}: {prefix or 'entry'} must be an object")
@@ -251,7 +351,12 @@ def validate_pin(version, pin, repository=None):
   require(pin["boot"], BOOT_KEYS, "boot.")
   try:
     validate_pin_values(pin)
+    if "init" not in pin and not init_implied(reviewed or version):
+      raise ValueError(f"missing init: a pin for AGNOS after {'.'.join(map(str, INIT_IMPLIED_UNTIL))} must name its init system")
     if "auto" in pin:
+      if pin_init(pin) == "runit":
+        # Fail closed: a runit pin needs a reviewed networkd override, which only a manual pin carries.
+        raise ValueError("an automatic pin cannot be for runit; a manual pin with a networkd override is needed")
       if repository is None:
         repository = json.loads((ROOT / "follow/policy.json").read_text())["repository"]
       validate_auto_pin(pin, repository)
@@ -293,8 +398,18 @@ def validate_pin_values(pin):
     raise ValueError("derived_from.boot_url must be a nonempty URL")
   if "wpa_supplicant" in pin:
     validate_supplicant(pin["wpa_supplicant"])
+  if "init" in pin and pin["init"] not in INITS:
+    raise ValueError(f"init must be one of {', '.join(INITS)}")
+  if pin_init(pin) == "runit":
+    # One hash of services.sh's runit frame per pin: both finish wrappers and the service lines rely on it.
+    if not isinstance(pin.get("service_frame_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", pin["service_frame_sha256"]):
+      raise ValueError("a runit pin needs service_frame_sha256, a SHA-256 hash")
+    if "networkd" in pin:
+      validate_networkd(pin["networkd"])
+  elif "networkd" in pin or "service_frame_sha256" in pin:
+    raise ValueError("networkd and service_frame_sha256 belong to runit pins only")
   if "modem" in pin:
-    validate_modem(pin["modem"])
+    validate_modem(pin["modem"], pin_init(pin))
 
 
 def utc_time(value):
@@ -372,35 +487,241 @@ def agnos20(version):
   return tuple(map(int, version.split("."))) >= (20,)
 
 
-def validate_modem(modem):
+def validate_modem(modem, init="systemd"):
+  # The same three forms for both init systems; only the key naming the stock service differs (MODEM_SERVICE_KEY).
+  if init not in MODEM_SERVICE_KEY:
+    raise ValueError(f"init must be one of {', '.join(INITS)}")
+  service = MODEM_SERVICE_KEY[init]
   if not isinstance(modem, dict):
     raise ValueError("modem must be an object")
   if "override" in modem:
-    if set(modem) != MODEM_NONE_KEYS or modem["override"] != "none":
-      raise ValueError('a modem object without an override must be exactly {"override": "none", "stock_sha256", "service_sha256"}')
-    for key in ("stock_sha256", "service_sha256"):
+    if set(modem) != MODEM_NONE_KEYS - {"service_sha256"} | {service} or modem["override"] != "none":
+      raise ValueError(f'a modem object without an override must be exactly {{"override": "none", "stock_sha256", "{service}"}}')
+    for key in ("stock_sha256", service):
       if not isinstance(modem[key], str) or not re.fullmatch(r"[0-9a-f]{64}", modem[key]):
         raise ValueError(f"modem.{key} must be a SHA-256 hash")
     return
   if "helper" in modem:
-    if set(modem) != APN_HELPER_KEYS or modem["helper"] != "apn-auth":
+    if set(modem) != APN_HELPER_KEYS - {"service_sha256"} | {service} or modem["helper"] != "apn-auth":
       raise ValueError('an APN-auth helper object must be exactly {"helper": "apn-auth", "path", "sha256", "stock_sha256", '
-                       '"service_sha256"}')
-    for key in ("sha256", "stock_sha256", "service_sha256"):
+                       f'"{service}"}}')
+    for key in ("sha256", "stock_sha256", service):
       if not isinstance(modem[key], str) or not re.fullmatch(r"[0-9a-f]{64}", modem[key]):
         raise ValueError(f"modem.{key} must be a SHA-256 hash")
     repo_path(modem["path"])
     return
-  keys = {"path", "sha256", "stock_sha256", "service_sha256"}
+  # runit: the override is "reviewed stock + patch" (like networkd), so its block names the patch too
+  keys = MODEM_RUNIT_KEYS if init == "runit" else {"path", "sha256", "stock_sha256", service}
   for key in sorted(keys):
     if key not in modem:
       raise ValueError(f"missing modem.{key}")
   if set(modem) != keys:
     raise ValueError("unexpected modem keys")
-  for key in ("sha256", "stock_sha256", "service_sha256"):
+  for key in ("sha256", "stock_sha256", service):
     if not isinstance(modem[key], str) or not re.fullmatch(r"[0-9a-f]{64}", modem[key]):
       raise ValueError(f"modem.{key} must be a SHA-256 hash")
   repo_path(modem["path"])
+  if init == "runit":
+    repo_path(modem["patch"])
+
+
+def validate_networkd(networkd):
+  """A runit pin's networkd block: the override ({path, sha256, stock_sha256, patch, service_line_sha256}) or
+  {"override": "none", "stock_sha256"}. Schema only; G10 decides whether it may ship."""
+  if not isinstance(networkd, dict):
+    raise ValueError("networkd must be an object")
+  if "override" in networkd:
+    if set(networkd) != NETWORKD_NONE_KEYS or networkd["override"] != "none":
+      raise ValueError('a networkd object without an override must be exactly {"override": "none", "stock_sha256"}')
+    hashes = ("stock_sha256",)
+  else:
+    for key in sorted(NETWORKD_KEYS):
+      if key not in networkd:
+        raise ValueError(f"missing networkd.{key}")
+    if set(networkd) != NETWORKD_KEYS:
+      raise ValueError("unexpected networkd keys")
+    for key in ("path", "patch"):
+      repo_path(networkd[key])
+    hashes = ("sha256", "stock_sha256", "service_line_sha256")
+  for key in hashes:
+    if not isinstance(networkd[key], str) or not re.fullmatch(r"[0-9a-f]{64}", networkd[key]):
+      raise ValueError(f"networkd.{key} must be a SHA-256 hash")
+
+
+def runit_pin(resolved):
+  """The pin (or native record) of a resolved tree when it was reviewed for runit, else None."""
+  pin = resolved if resolved["mode"] == "native" else resolved["pin"]
+  return pin if pin_init(pin) == "runit" else None
+
+
+def networkd_override(pin):
+  """A runit pin's networkd override block. A runit pin without one is refused: no degraded build."""
+  networkd = pin.get("networkd")
+  if networkd is None or "override" in networkd:
+    raise ValueError("a runit pin needs a networkd override: stock /usr/comma/networkd.py joins with WPA-PSK only, "
+                     "so WPA3-only networks would not work (a degraded build is not allowed)")
+  validate_networkd(networkd)
+  return networkd
+
+
+def stock_reference(name, digest):
+  """The reviewed stock /usr/comma/<name> with this SHA-256 in follow/reference."""
+  for path in sorted((ROOT / "follow/reference").glob(f"*/{name}")):
+    if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+      return path
+  raise ValueError(f"no reviewed stock {name} with SHA-256 {digest} in follow/reference")
+
+
+def networkd_reference(digest):
+  """The reviewed stock /usr/comma/networkd.py with this SHA-256 in follow/reference."""
+  return stock_reference("networkd.py", digest)
+
+
+def reviewed_patched(name, block, target):
+  """The reviewed stock /usr/comma/<name> with the pin block's patch applied (in a scratch repository of its own), as bytes.
+  target is the file's path as the patch's a/ and b/ paths name it."""
+  reference = stock_reference(name, block["stock_sha256"])
+  patch_file = repo_path(block["patch"])
+  with tempfile.TemporaryDirectory(prefix=f"wpa3-{name.split('.')[0]}-") as directory:
+    path = Path(directory) / target
+    path.parent.mkdir(parents=True)
+    path.write_bytes(reference.read_bytes())
+    for command in (["init", "-q"], ["apply", "--whitespace=nowarn", str(patch_file)]):
+      subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *command], cwd=directory, check=True,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return path.read_bytes()
+
+
+def networkd_patched(networkd):
+  """The reviewed stock networkd.py with the pin's patch applied, as bytes."""
+  return reviewed_patched("networkd.py", networkd, NETWORKD_PATCH_TARGET)
+
+
+def modem_patched(modem):
+  """runit pins: the reviewed stock modem.py with the pin's patch applied, as bytes."""
+  return reviewed_patched("modem.py", modem, MODEM_PATCH_TARGET)
+
+
+def networkd_source(pin):
+  """The pinned AGNOS networkd override's bytes, after checking them against the pin, against the reviewed stock reference
+  plus the patch, against a stdlib import allowlist, and for the SAE change and the fork marker."""
+  networkd = networkd_override(pin)
+  try:
+    data = repo_path(networkd["path"]).read_bytes()
+  except OSError as error:
+    raise ValueError(f"networkd override {networkd['path']}: {error.strerror or error}") from error
+  if hashlib.sha256(data).hexdigest() != networkd["sha256"]:
+    raise ValueError("networkd override SHA-256 differs from pin")
+  if networkd_patched(networkd) != data:
+    raise ValueError(f"networkd override is not the reviewed stock {networkd['stock_sha256'][:9]} + {Path(networkd['patch']).name}")
+  for node in ast.walk(ast.parse(data)):
+    if isinstance(node, ast.Import):
+      modules = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom):
+      modules = [node.module or ""] if not node.level else [""]
+    else:
+      continue
+    if any(module not in NETWORKD_ALLOWED_IMPORTS for module in modules):
+      raise ValueError(f"networkd import outside stdlib allowlist: {', '.join(modules)}")
+  text = data.decode()
+  missing = [marker for marker in NETWORKD_SAE_MARKERS if marker not in text]
+  if not any(line == NETWORKD_FORK_MARKER or line.startswith(NETWORKD_FORK_MARKER + "  # ") for line in text.splitlines()):
+    missing.append(NETWORKD_FORK_MARKER.strip())
+  if missing:
+    raise ValueError(f"networkd override lacks {', '.join(missing)}")
+  return data
+
+
+def networkd_row(pin):
+  """The launcher's override table row for this pin: stock sha256, tree file, override sha256, service line sha256."""
+  networkd = networkd_override(pin)
+  return f"{networkd['stock_sha256']}:{NETWORKD_OVERRIDE_PATH}:{networkd['sha256']}:{networkd['service_line_sha256']}"
+
+
+def runit_values(script, present=True):
+  """The runit launcher's launch_env.sh values (RUNIT_VALUES); present=False asserts that none of their names occur."""
+  text = script.decode("utf-8")
+  if not present:
+    if any(name in text for name, _ in RUNIT_VALUES):
+      raise ValueError("launch_env.sh carries runit launcher values, but the pin is not for runit")
+    return None
+  values = []
+  for name, pattern in RUNIT_VALUES:
+    assignment = re.compile(r'^export ' + name + r'="(' + pattern + r')"$', re.M)
+    matches = list(assignment.finditer(text))
+    if len(matches) != 1 or name in assignment.sub("", text):
+      raise ValueError(f"launch_env.sh requires exactly one literal {name}")
+    values.append(matches[0][1])
+  return tuple(values)
+
+
+def apply_runit_bundle(repo, env, resolved):
+  """runit pins: put wpa3/networkd.py and fill the runit launcher's values (its form is already applied). Else nothing."""
+  pin = runit_pin(resolved)
+  if pin is None:
+    return
+  data = networkd_source(pin)
+  launch_env = git(repo, "show", ":launch_env.sh", env=env)
+  for name, value in (("INIT", "runit"), ("NETWORKD_OVERRIDES", networkd_row(pin)),
+                      ("SUPPLICANT_SHA256", pin.get("wpa_supplicant", {}).get("sha256", ""))):
+    placeholder = f"__WPA3_{name}__".encode()
+    if launch_env.count(placeholder) != 1:
+      raise ValueError(f"expected exactly one {placeholder.decode()} placeholder")
+    launch_env = launch_env.replace(placeholder, value.encode())
+  put_blob(repo, env, "launch_env.sh", launch_env)
+  put_blob(repo, env, NETWORKD_OVERRIDE_PATH, data, mode="100644")
+
+
+def check_runit_bundle(repo, tree, resolved):
+  """runit: the composed networkd override, launcher form, launcher values and UI marker form are the pinned ones.
+  Any other tree: none of them ships."""
+  pin = runit_pin(resolved)
+  launch_env = blob(repo, tree, "launch_env.sh")
+  launcher = blob(repo, tree, "launch_chffrplus.sh")
+  listing = git(repo, "ls-tree", tree, "--", NETWORKD_OVERRIDE_PATH)
+  if pin is None:
+    if listing:
+      raise ValueError(f"{NETWORKD_OVERRIDE_PATH} ships only with a runit pin")
+    if b"function wpa3_networkd_override" in launcher:
+      raise ValueError(f"{LAUNCHER_RUNIT_PATCH.name} ships only with a runit pin")
+    if b"WPA3_MODEM_SERVICE_LINE_SHA256" in launch_env:
+      raise ValueError(f"{MODEM_RUNIT_LAUNCHER_PATCH.name} ships only with a runit pin")
+    if git(repo, "ls-tree", tree, "--", UI_AGNOS_NETWORKD_TEST):
+      raise ValueError(f"{UI_AGNOS_NETWORKD_PATCH.name} ships only with a runit pin")
+    runit_values(launch_env, present=False)
+    return
+  data = networkd_source(pin)
+  if not listing.startswith(b"100644 blob ") or blob(repo, tree, NETWORKD_OVERRIDE_PATH) != data:
+    raise ValueError(f"composed {NETWORKD_OVERRIDE_PATH} must be the pinned networkd override with mode 100644")
+  if runit_values(launch_env) != ("runit", networkd_row(pin), pin.get("wpa_supplicant", {}).get("sha256", "")):
+    raise ValueError("composed runit launch values differ from pin")
+  if b"function wpa3_supplicant_override" in launcher or b"\n  wpa3_networkd_override\n" not in launcher:
+    raise ValueError(f"a runit tree needs {LAUNCHER_RUNIT_PATCH.name}, without the systemd supplicant override")
+  with temporary_index(repo, tree) as (env, _):
+    if b"function wpa3_modem_override {\n" in launcher:
+      # The runit modem launcher is stacked on this form: take it off first (check_modem_bundle checks it and its pin)
+      try:
+        git(repo, "apply", "--cached", "--reverse", "--include=launch_chffrplus.sh", str(MODEM_RUNIT_LAUNCHER_PATCH), env=env)
+      except subprocess.CalledProcessError as error:
+        raise ValueError(f"a runit tree's modem launcher must be {MODEM_RUNIT_LAUNCHER_PATCH.name} as composed: "
+                         f"{error_text(error)}") from error
+    for patch, include in ((LAUNCHER_RUNIT_PATCH, ["--include=launch_chffrplus.sh"]), (runit_ui_form(repo, tree), [])):
+      try:
+        git(repo, "apply", "--cached", "--reverse", "--check", *include, str(patch), env=env)
+      except subprocess.CalledProcessError as error:
+        raise ValueError(f"a runit tree needs {patch.name} as composed: {error_text(error)}") from error
+
+
+def runit_ui_form(repo, tree):
+  """The UI form a runit tree carries last: the marker form stacked on ui-wpa3-networkd.patch while openpilot ships
+  networkd.py (#39719), else ui-wpa3-agnos-networkd.patch (networkd is in AGNOS, #39739)."""
+  return UI_NETWORKD_MARKER_PATCH if git(repo, "ls-tree", tree, "--", NETWORKD_PATH) else UI_AGNOS_NETWORKD_PATCH
+
+
+def boot_placeholder(pin):
+  """True for a pin whose WPA3 boot is not built yet (a candidate in follow/candidates/): a boot hash is the placeholder."""
+  boot = pin.get("boot")
+  return isinstance(boot, dict) and any(boot.get(key) == PLACEHOLDER_SHA256 for key in ("hash", "hash_raw", "ondevice_hash"))
 
 
 def modem_override_none(pin):
@@ -427,7 +748,8 @@ def modem_source(pin):
   if "modem" not in pin:
     raise ValueError("AGNOS >= 20 APN auto requires a pinned modem override")
   modem = pin["modem"]
-  validate_modem(modem)
+  init = pin_init(pin)
+  validate_modem(modem, init)
   if modem_override_none(pin):
     raise ValueError("pin ships no modem override")
   if modem_helper(pin):
@@ -435,6 +757,13 @@ def modem_source(pin):
   data = repo_path(modem["path"]).read_bytes()
   if hashlib.sha256(data).hexdigest() != modem["sha256"]:
     raise ValueError("modem SHA-256 differs from pin")
+  if init == "runit":
+    # runit: the reviewed stock modem.py + the pin's patch, with the marker the runit launcher waits for
+    if modem_patched(modem) != data:
+      raise ValueError(f"modem override is not the reviewed stock {modem['stock_sha256'][:9]} + {Path(modem['patch']).name}")
+    if MODEM_FORK_MARKER not in data.decode().splitlines():
+      raise ValueError("modem override lacks the fork_apn_auth marker line")
+  allowed = MODEM_RUNIT_ALLOWED_IMPORTS if init == "runit" else MODEM_ALLOWED_IMPORTS
   for node in ast.walk(ast.parse(data)):
     if isinstance(node, ast.Import):
       modules = [alias.name for alias in node.names]
@@ -442,7 +771,7 @@ def modem_source(pin):
       modules = [node.module or ""] if not node.level else [""]
     else:
       continue
-    if any(module not in MODEM_ALLOWED_IMPORTS for module in modules):
+    if any(module not in allowed for module in modules):
       raise ValueError(f"modem import outside stdlib allowlist: {', '.join(modules)}")
   return data
 
@@ -452,7 +781,7 @@ def helper_source(pin):
   if not modem_helper(pin):
     raise ValueError("pin ships no APN-auth helper")
   modem = pin["modem"]
-  validate_modem(modem)
+  validate_modem(modem, pin_init(pin))
   data = repo_path(modem["path"]).read_bytes()
   if hashlib.sha256(data).hexdigest() != modem["sha256"]:
     raise ValueError("APN-auth helper SHA-256 differs from pin")
@@ -533,8 +862,41 @@ def modem_values(script, empty=False):
   return tuple(values)
 
 
+def modem_runit_values(script):
+  """The runit modem launcher's launch_env.sh values (MODEM_RUNIT_VALUES), each exactly once and literal."""
+  values = []
+  text = script.decode("utf-8")
+  for name, _ in MODEM_RUNIT_VALUES:
+    name = "WPA3_MODEM_" + name
+    assignment = re.compile(r'^export ' + name + r'="([0-9a-f]{64})"$', re.M)
+    matches = list(assignment.finditer(text))
+    if len(matches) != 1 or name in assignment.sub("", text):
+      raise ValueError(f"launch_env.sh requires exactly one literal {name}")
+    values.append(matches[0][1])
+  return tuple(values)
+
+
 def apply_modem_bundle(repo, env, resolved):
   pin = resolved if resolved["mode"] == "native" else resolved["pin"]
+  if pin_init(pin) == "runit" and modem_override_none(pin):
+    # runit without a modem override: stock modem.py runs and the tree carries no modem launcher.
+    return
+  if pin_init(pin) == "runit" and not modem_helper(pin):
+    # runit: launcher-modem-runit.patch (stacked on launcher-wpa3-runit.patch), its three pinned values, wpa3/modem.py.
+    data = modem_source(pin)
+    git(repo, "apply", "--cached", "--whitespace=error", str(MODEM_RUNIT_LAUNCHER_PATCH), env=env)
+    launch_env = git(repo, "show", ":launch_env.sh", env=env)
+    for name, key in MODEM_RUNIT_VALUES:
+      placeholder = f"__WPA3_MODEM_{name}__".encode()
+      if launch_env.count(placeholder) != 1:
+        raise ValueError(f"expected exactly one {placeholder.decode()} placeholder")
+      launch_env = launch_env.replace(placeholder, pin["modem"][key].encode())
+    put_blob(repo, env, "launch_env.sh", launch_env)
+    put_blob(repo, env, MODEM_PATH, data, mode="100644")
+    return
+  problem = launcher_init_problem((APN_HELPER_LAUNCHER_PATCH if modem_helper(pin) else MODEM_LAUNCHER_PATCH,), pin_init(pin))
+  if problem:
+    raise ValueError(f"AGNOS {resolved['version']} pin is for {pin_init(pin)} but {problem}")
   if modem_helper(pin):
     # The helper launcher, its two pinned values and wpa3/apn_auth.py; launcher-modem-agnos20.patch is not applied.
     data = helper_source(pin)
@@ -563,13 +925,21 @@ def apply_modem_bundle(repo, env, resolved):
     put_blob(repo, env, MODEM_PATH, data, mode="100644")
 
 
-def check_modem_launcher(repo, tree):
+def check_modem_launcher(repo, tree, init="systemd"):
   launcher = blob(repo, tree, "launch_chffrplus.sh")
-  if b"function wpa3_modem_override {\n" not in launcher or b"  wpa3_supplicant_override\n  wpa3_modem_override\n" not in launcher:
-    raise ValueError("AGNOS-20 APN UI requires launcher-modem patch in the same tree")
+  if init == "runit":
+    # One modem launcher, the runit form, called right after networkd's (before the update check)
+    if (launcher.count(b"function wpa3_modem_override {\n") != 1 or b"function wpa3_supplicant_override" in launcher
+        or not re.search(rb"\n  wpa3_networkd_override\n(?:  #[^\n]*\n)*  wpa3_modem_override\n", launcher)):
+      raise ValueError(f"the APN UI on runit requires {MODEM_RUNIT_LAUNCHER_PATCH.name} in the same tree")
+    patch = MODEM_RUNIT_LAUNCHER_PATCH
+  else:
+    if b"function wpa3_modem_override {\n" not in launcher or b"  wpa3_supplicant_override\n  wpa3_modem_override\n" not in launcher:
+      raise ValueError("AGNOS-20 APN UI requires launcher-modem patch in the same tree")
+    patch = MODEM_LAUNCHER_PATCH
   # Verify the complete launcher addition, not just a function-name marker.
   with temporary_index(repo, tree) as (env, _):
-    git(repo, "apply", "--cached", "--reverse", "--check", "--include=launch_chffrplus.sh", str(MODEM_LAUNCHER_PATCH), env=env)
+    git(repo, "apply", "--cached", "--reverse", "--check", "--include=launch_chffrplus.sh", str(patch), env=env)
 
 
 def check_modem_bundle(repo, tree, resolved, required=False):
@@ -589,7 +959,12 @@ def check_modem_bundle(repo, tree, resolved, required=False):
       raise ValueError(f"AGNOS {resolved['version']} pins no modem override; the APN-auth UI must not ship")
     if git(repo, "ls-tree", tree, "--", MODEM_PATH):
       raise ValueError(f"AGNOS {resolved['version']} pins no modem override; {MODEM_PATH} must not ship")
-    if required:
+    if required and pin_init(pin) == "runit":
+      if b"function wpa3_modem_override" in blob(repo, tree, "launch_chffrplus.sh"):
+        raise ValueError(f"AGNOS {resolved['version']} is for runit and pins no modem override; no modem launcher may ship")
+      if b"WPA3_MODEM_" in blob(repo, tree, "launch_env.sh"):
+        raise ValueError(f"AGNOS {resolved['version']} is for runit and pins no modem override; no modem launch values may ship")
+    elif required:
       check_modem_launcher(repo, tree)
       modem_values(blob(repo, tree, "launch_env.sh"), empty=True)
     return
@@ -600,8 +975,13 @@ def check_modem_bundle(repo, tree, resolved, required=False):
     raise ValueError("AGNOS-20 APN UI requires the pinned modem override in the same tree")
   if not git(repo, "ls-tree", tree, "--", MODEM_PATH).startswith(b"100644 blob "):
     raise ValueError("composed modem override must have mode 100644")
-  check_modem_launcher(repo, tree)
   modem = pin["modem"]
+  if pin_init(pin) == "runit":
+    check_modem_launcher(repo, tree, "runit")
+    if modem_runit_values(blob(repo, tree, "launch_env.sh")) != tuple(modem[key] for _, key in MODEM_RUNIT_VALUES):
+      raise ValueError("composed runit modem launch values differ from pin")
+    return
+  check_modem_launcher(repo, tree)
   if modem_values(blob(repo, tree, "launch_env.sh")) != (modem["stock_sha256"], modem["service_sha256"], modem["sha256"]):
     raise ValueError("composed modem launch values differ from pin")
 
@@ -674,7 +1054,10 @@ def load_pin(repo, upstream, pin_file):
     return resolved
   if resolved["mode"] == "derived" and not resolved.get("base"):
     raise ValueError("derived pin has no base version")
-  validate_pin(version, resolved["pin"])
+  # A derived pin carries its base's review, including an implied init system; G10 checks it against the image.
+  validate_pin(version, resolved["pin"], reviewed=resolved["base"] if resolved["mode"] == "derived" else None)
+  if boot_placeholder(resolved["pin"]):
+    raise ValueError(f"pin {version}: the WPA3 boot is a placeholder (not built yet); fill in the released boot first")
   # Match upstream's field order even if resolved JSON has been reordered.
   resolved["pin"]["boot"] = {key: resolved["pin"]["boot"][key] for key in BOOT_KEYS}
   return resolved
@@ -688,6 +1071,7 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   left_out = apn_ui_left_out(resolved, apn)
   pin = resolved if resolved["mode"] == "native" else resolved["pin"]
   helper = agnos20(resolved["version"]) and apn == "auto" and modem_helper(pin)
+  runit = runit_pin(resolved) is not None
   compose_sha256 = LEGACY_COMPOSE_SHA256
   if agnos20(resolved["version"]):
     compose_sha256 = PYRAY_COMPOSE_SHA256
@@ -695,7 +1079,7 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
       compose_sha256 = RAYLIB_NB_COMPOSE_SHA256
       if launcher_patch.name == "launcher-wpa3-snd.patch":
         compose_sha256 = SND_COMPOSE_SHA256
-  no_tether_form = tether == "apply" and tether_patch == TETHER_NETWORKD
+  no_tether_form = tether == "apply" and tether_patch in (TETHER_NETWORKD, TETHER_AGNOS_NETWORKD)
   if ui_patch.name != "ui-wpa3.patch" or (tether == "apply" and not no_tether_form and tether_patch.name != "tethering-nat.patch"):
     compose_sha256 = WORKER_COMPOSE_SHA256
   if apn == "auto" and apn_patch is not None and apn_patch.name == APN_RELEASE_EXPMODE_PATCH.name:
@@ -707,17 +1091,24 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   if helper:
     compose_sha256 = HELPER_COMPOSE_SHA256
   if ui_patch.name == UI_NETWORKD_PATCH.name:
-    # No networkd tree is published yet: hash this composer live; freeze it before the next compose.py change.
+    compose_sha256 = NETWORKD_COMPOSE_SHA256
+  ui_patches = (ui_patch,)
+  if runit:
+    # runit forms (AGNOS networkd override, launcher-wpa3-runit.patch, the UI marker form): the live composer digest, to be
+    # frozen like NETWORKD_COMPOSE_SHA256 by the next composer change after the first runit publish.
     compose_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    ui_patches = (ui_patch, UI_NETWORKD_MARKER_PATCH) if ui_patch.name == UI_NETWORKD_PATCH.name else (ui_patch,)
+    networkd_source(pin)
   inputs = {
     "upstream": upstream,
-    "patches": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (launcher_patch, ui_patch)},
+    "patches": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (launcher_patch, *ui_patches)},
     "pin": identity_pin(resolved),
     "compose.py": compose_sha256,
   }
   if no_tether_form:
-    # No form: the upstream commit fixes networkd.py, whose NAT lines were checked.
-    inputs.update(tether=tether, tether_patch=TETHER_NETWORKD)
+    # No form: the upstream commit fixes networkd.py, or the pin fixes AGNOS's networkd override, whose NAT lines were
+    # checked.
+    inputs.update(tether=tether, tether_patch=tether_patch)
   elif tether == "apply":
     inputs.update(tether=tether, tether_patch=hashlib.sha256(tether_patch.read_bytes()).hexdigest())
     if tether_patch.name != "tethering-nat.patch":
@@ -744,7 +1135,11 @@ def inputs_hash(upstream, resolved, launcher_patch, tether="off", apn="off", apn
   elif agnos20(resolved["version"]) and apn == "auto":
     if not left_out:
       modem_source(pin)
-    inputs["launcher-modem-agnos20.patch"] = hashlib.sha256(MODEM_LAUNCHER_PATCH.read_bytes()).hexdigest()
+    if runit:
+      if not left_out:  # runit without a modem override carries no modem launcher
+        inputs[MODEM_RUNIT_LAUNCHER_PATCH.name] = hashlib.sha256(MODEM_RUNIT_LAUNCHER_PATCH.read_bytes()).hexdigest()
+    else:
+      inputs["launcher-modem-agnos20.patch"] = hashlib.sha256(MODEM_LAUNCHER_PATCH.read_bytes()).hexdigest()
   if "wpa_supplicant" in pin:
     # The binary digest is in the pin; the accompanying license also affects the tree.
     copyright_file = repo_path(pin["wpa_supplicant"]["copyright"])
@@ -772,10 +1167,11 @@ def temporary_index(repo, upstream):
     yield env, scratch
 
 
-def select_launcher_patch(repo, upstream):
+def select_launcher_patch(repo, upstream, init="systemd"):
+  # Exactly one form of those written for the pin's init system must apply.
   matches, diagnostics = [], []
   with temporary_index(repo, upstream) as (env, _):
-    for patch in LAUNCHER_PATCHES:
+    for patch in (RUNIT_LAUNCHER_PATCHES if init == "runit" else LAUNCHER_PATCHES):
       try:
         git(repo, "apply", "--cached", "--check", str(patch), env=env)
       except subprocess.CalledProcessError as error:
@@ -814,12 +1210,22 @@ def select_ui_patch(repo, env):
   return found[0]
 
 
-def apply_ui(repo, env, check=False):
+def apply_ui(repo, env, check=False, init="systemd"):
   patch, state = select_ui_patch(repo, env)
-  if state == "already applied" or check:
+  if patch == UI_AGNOS_NETWORKD_PATCH and init != "runit":
+    raise ValueError(f"{patch.name} is for runit pins: only the pinned AGNOS networkd override joins with SAE")
+  if check:
     return state
-  git(repo, "apply", "--cached", "--whitespace=error", str(patch), env=env)
-  return "applied"
+  if state != "already applied":
+    git(repo, "apply", "--cached", "--whitespace=error", str(patch), env=env)
+  if init == "runit" and patch == UI_NETWORKD_PATCH:
+    # Stacked on it: WPA3-only networks only while the fork's networkd runs. Another UI form on a runit pin is held by
+    # check_runit_bundle (G10, post_checks), which needs this form in the tree.
+    try:
+      git(repo, "apply", "--cached", "--reverse", "--check", str(UI_NETWORKD_MARKER_PATCH), env=env)
+    except subprocess.CalledProcessError:
+      git(repo, "apply", "--cached", "--whitespace=error", str(UI_NETWORKD_MARKER_PATCH), env=env)
+  return state if state == "already applied" else "applied"
 
 
 class NoTetherPatchApplies(subprocess.CalledProcessError):
@@ -839,9 +1245,17 @@ def networkd_nat(repo, env):
   return True
 
 
-def select_tether_patch(repo, env):
+def agnos_networkd_nat(pin):
+  # True when the runit pin's AGNOS networkd override has the reviewed hotspot lines (AGNOS_NETWORKD_NAT_LINES).
+  text = networkd_source(pin).decode()
+  lines = text.splitlines()
+  return all(line in lines for line in AGNOS_NETWORKD_NAT_LINES) and AGNOS_NETWORKD_NAT_BLOCK in text
+
+
+def select_tether_patch(repo, env, resolved=None):
   # Looked up at call time, so a substituted TETHER_PATCH is the form that is checked and hashed.
-  # None: networkd adds the NAT rule itself, so no form is needed.
+  # None: networkd adds the NAT rule itself, so no form is needed. TETHER_AGNOS_NETWORKD: a runit tree with a manual
+  # (pinned) runit pin whose AGNOS networkd override has the reviewed hotspot lines.
   found, already_upstream, diagnostics = [], [], []
   for patch in (TETHER_PATCH, TETHER_WORKER_PATCH):
     try:
@@ -863,6 +1277,19 @@ def select_tether_patch(repo, env):
     raise ValueError(f"tethering patch already upstream; human review required: {'; '.join(diagnostics)}")
   if len(found) > 1:
     raise ValueError(f"more than one tethering patch applies: {'; '.join(diagnostics)}")
+  # A runit image runs AGNOS's networkd (the pin's override), never openpilot/system/networkd.py: decide by the pin even
+  # when the tree still has that file.
+  pin = runit_pin(resolved) if resolved is not None else None
+  if pin is not None:
+    if found:
+      raise ValueError(f"tethering patch applies to a tree whose networkd is in AGNOS; human review required: {'; '.join(diagnostics)}")
+    if resolved["mode"] != "pinned":
+      raise ValueError(f"the hotspot NAT of a {resolved['mode']} runit pin is not known: /etc/iptables/rules.v4 and boot.sh "
+                       f"are not probed, so a {resolved['mode']} runit pin needs a manual pin; human review required")
+    if not agnos_networkd_nat(pin):
+      raise ValueError("the pinned AGNOS networkd override's hotspot NAT is not the reviewed one (hotspot address, forwarding, "
+                       "AGNOS's iptables rules); human review required")
+    return TETHER_AGNOS_NETWORKD
   if networkd_nat(repo, env):
     if found:
       raise ValueError(f"tethering patch applies to a networkd tree; human review required: {'; '.join(diagnostics)}")
@@ -872,10 +1299,12 @@ def select_tether_patch(repo, env):
   return found[0]
 
 
-def apply_tether(repo, env, check=False):
-  patch = select_tether_patch(repo, env)
+def apply_tether(repo, env, check=False, resolved=None):
+  patch = select_tether_patch(repo, env, resolved)
   if patch is None:
     return TETHER_NETWORKD_RESULT
+  if patch == TETHER_AGNOS_NETWORKD:
+    return TETHER_AGNOS_NETWORKD_RESULT
   if check:
     return "applies cleanly"
   git(repo, "apply", "--cached", "--whitespace=error", str(patch), env=env)
@@ -920,16 +1349,17 @@ def select_apn_patch(repo, upstream, apn_family="nightly", helper=False):
 
 
 def compose_inputs(repo, upstream, resolved, tether="off", apn="off", apn_family="nightly"):
-  launcher_patch = select_launcher_patch(repo, upstream)
+  init = pin_init(resolved if resolved["mode"] == "native" else resolved["pin"])
+  launcher_patch = select_launcher_patch(repo, upstream, init)
   apn_patch = tether_patch = None
   with temporary_index(repo, upstream) as (env, _):
     ui_patch = select_ui_patch(repo, env)[0]
   if tether == "apply" or apn == "auto":
     with temporary_index(repo, upstream) as (env, _):
-      apply_ui(repo, env)
+      apply_ui(repo, env, init=init)
       if tether == "apply":
-        tether_patch = select_tether_patch(repo, env) or TETHER_NETWORKD
-        apply_tether(repo, env)
+        tether_patch = select_tether_patch(repo, env, resolved) or TETHER_NETWORKD
+        apply_tether(repo, env, resolved=resolved)
       left_out = apn_ui_left_out(resolved, apn)
       if apn == "auto" and not left_out:
         apn_patch = select_apn_patch(repo, git(repo, "write-tree", env=env).decode().strip(), apn_family,
@@ -976,6 +1406,9 @@ def post_checks(repo, upstream, tree, resolved, scratch, tether_result="off", ap
   native = resolved["mode"] == "native"
   pin = resolved if native else resolved["pin"]
   allowed = NATIVE_ALLOWED if native else ALLOWED
+  if runit_pin(resolved) is not None:
+    allowed = allowed | {NETWORKD_OVERRIDE_PATH}
+  check_runit_bundle(repo, tree, resolved)
   if tether_result == "applied":
     allowed = allowed | TETHER_ALLOWED
   if apn_result == "applied":
@@ -1050,7 +1483,8 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
   native = resolved["mode"] == "native"
   pin = resolved if native else resolved["pin"]
   files = supplicant_files(pin)
-  launcher_patch = select_launcher_patch(repo, upstream)
+  init = pin_init(pin)
+  launcher_patch = select_launcher_patch(repo, upstream, init)
   with temporary_index(repo, upstream) as (env, scratch):
     notice = release_notice(resolved)
     if notice:
@@ -1061,6 +1495,7 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
     git(repo, "apply", "--cached", "--whitespace=error", str(launcher_patch), env=env)
     if agnos20(resolved["version"]) and apn == "auto":
       apply_modem_bundle(repo, env, resolved)
+    apply_runit_bundle(repo, env, resolved)
     launch_env = git(repo, "show", ":launch_env.sh", env=env)
     for name, value in (("BOOT_TAG", "" if native else pin["tag"]), ("BOOT_HASH", "" if native else pin["boot"]["hash_raw"]),
                         ("SUPPLICANT_STOCK_SHA256", pin.get("wpa_supplicant", {}).get("stock_sha256", ""))):
@@ -1088,9 +1523,9 @@ def compose(repo, upstream, resolved, tether="off", apn="off", apn_family="night
       removals = b"".join(b"0 " + b"0" * len(upstream) + b"\t" + path + b"\0" for path in workflows.split(b"\0") if path)
       git(repo, "update-index", "-z", "--index-info", data=removals, env=env)
     ui_patch = select_ui_patch(repo, env)[0]
-    apply_ui(repo, env)
-    tether_patch = (select_tether_patch(repo, env) or TETHER_NETWORKD) if tether == "apply" else None
-    tether_result = apply_tether(repo, env) if tether == "apply" else "off"
+    apply_ui(repo, env, init=init)
+    tether_patch = (select_tether_patch(repo, env, resolved) or TETHER_NETWORKD) if tether == "apply" else None
+    tether_result = apply_tether(repo, env, resolved=resolved) if tether == "apply" else "off"
     apn_patch = None
     left_out = apn_ui_left_out(resolved, apn)
     if apn == "auto" and not left_out:

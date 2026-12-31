@@ -188,6 +188,10 @@ class TestApnRaylibNb(unittest.TestCase):
     # git show f3267bea8:scripts/compose.py | shasum -a 256
     self.assertEqual(compose.HELPER_COMPOSE_SHA256, "d39f5c11d6b4d96283a1aa6cd6ffbf4773b121e98c9274d86ae3c624e249a118")
     self.assertNotEqual(compose.HELPER_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
+    # The networkd form (ui-wpa3-networkd.patch) hashed the composer live until the AGNOS 21 hold froze the digest of
+    # the compose.py that composed a3acfa9ed for 9d2c41b2f (NETWORKD_COMPOSE_SHA256).
+    self.assertEqual(compose.NETWORKD_COMPOSE_SHA256, "cfad04b011be451a1d92ddedadae9171b6bb626be2b38cda587d1327338a1ca6")
+    self.assertNotEqual(compose.NETWORKD_COMPOSE_SHA256, hashlib.sha256(compose.ROOT.joinpath("scripts/compose.py").read_bytes()).hexdigest())
     helper = deepcopy(resolved)
     helper["version"] = "20.7"
     helper["pin"]["modem"] = fixture.helper_pin()

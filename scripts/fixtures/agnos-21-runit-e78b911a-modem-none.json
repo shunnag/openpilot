@@ -1,0 +1,50 @@
+{
+  "21": {
+    "release_tag": "agnos-20.8-wpa3.8",
+    "tag": "wpa3.sae=8",
+    "init": "runit",
+    "service_frame_sha256": "59a9372e2cff3663ca8c06da7082ff101224c31454c7a9f60a4f9e662f13de3d",
+    "derived_from": {
+      "boot_hash_raw": "fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3",
+      "boot_url": "https://commadist.azureedge.net/agnosupdate/boot-fcf2f84d9eac25c34262f34abea4415c3d6947f4537b3b7d3f2e2b7e47c785c3.img.xz",
+      "system_hash_raw": "e78b911a6661b205d236cf3250139be4cd672e9eaab7e9b07c5509d003f13b33",
+      "agnos_py_blob": "124f74efdc465fbd8d2a3a72fe4868ffb7d354e1",
+      "other_partitions": {
+        "xbl": "f289f018c2fd1437f8e530cd6b986850a14078ce110c6c7b2fc18e8e06103729",
+        "xbl_config": "758552ecf92b5569677197783bf0ccb73d7f961685308e45d3276ac9dd974f85",
+        "abl": "c8270604f6f868ba20c70e93d6829a8a52e2ccec0a648d195632b8002a59bb1c",
+        "aop": "78b2287ca219a0811b3004c523fa0f4749e4d1fd92be3aba61699305b7943ad1",
+        "devcfg": "f71df3a86958c093ba3969254c4db025187eef9385427f1ade946742939b43cc"
+      }
+    },
+    "boot": {
+      "name": "boot",
+      "url": "https://github.com/shunnag/openpilot/releases/download/agnos-20.8-wpa3.8/boot-54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309.img.xz",
+      "hash": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
+      "hash_raw": "54fb368f781ba5ebb6dabf1e799eae0676c0f152a630cd59e447157e1d18b309",
+      "size": 44075008,
+      "sparse": false,
+      "full_check": true,
+      "has_ab": true,
+      "ondevice_hash": "6569aeef1258a2219db904848f51357cc7c1ddbf830982a1937bf06659d2d9a5"
+    },
+    "wpa_supplicant": {
+      "path": "userspace/wpa_supplicant",
+      "sha256": "139be31dde5f000d99af5f2692b792989bb3d6cbe332d662b2ddf822de89fd93",
+      "copyright": "userspace/wpa_supplicant.copyright",
+      "stock_sha256": "b0f1c8ee9bb32153faed468c68390db4691b252ffd6a90e6d3d7b49f4d106bdd"
+    },
+    "networkd": {
+      "path": "userspace/networkd/agnos-21-c0cc69819/networkd.py",
+      "sha256": "8b92371405d85265bd746559e78826a484b1c89826172959842aa0aa1b5e22a5",
+      "stock_sha256": "67609fc716b859e4e4f3ab4f33807986589edba19cff6fa310885e1776930363",
+      "patch": "userspace/networkd/agnos-21-c0cc69819/networkd.patch",
+      "service_line_sha256": "59876d83c1cdd2e599b32f6ff131abf83263a72865f533afaa0d2cd7b35c9fdf"
+    },
+    "modem": {
+      "override": "none",
+      "stock_sha256": "6c999eace4b192cb513d57f9086755a0db44afbfc241761d0bb90619f2930ef4",
+      "service_line_sha256": "5ae81058164c5b04920d4b2e49f27583d3bdb41256fecb50e58de18e0b68b700"
+    }
+  }
+}

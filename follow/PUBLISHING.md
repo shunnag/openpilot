@@ -644,11 +644,13 @@ here unless this section says otherwise.
   and the pin do not record `rules.v4`; the fixture test pins its content.
 - Modem: owner decision D3, Wi-Fi first. The candidate pins `{"override": "none", …}` with stock `6c999eac…`: no
   `wpa3/modem.py`, no APN-auth UI (`G5: SKIP: APN-auth UI left out: AGNOS 21 pins no modem override`), no modem
-  launcher, `WPA3-APN-Patch: off (AGNOS 21 pins no modem override)`. Re-authoring the modem override on `6c999eac…` is
-  the next step; the APN-auth rows come back with it. Until then, credentials stored earlier may stay in the modem and
-  in `/data/apn_auth/settings.json` and may still be used, and on AGNOS 21 they cannot be changed or turned off from the
-  UI. The README tells anyone who wants authentication off to turn it off and delete the credentials on the AGNOS 20.8
-  build before the update. The modem's behaviour on AGNOS 21 is not tested.
+  launcher, `WPA3-APN-Patch: off (AGNOS 21 pins no modem override)`. The modem override is re-authored on `6c999eac…`
+  and carried by a candidate variant, `follow/candidates/agnos-21-runit-apn.json` (see "The override on stock
+  `6c999eac…`" below); it is not device-tested and not pinned, and the APN-auth rows come back only when it is
+  promoted. Until then, credentials stored earlier may stay in the modem and in `/data/apn_auth/settings.json` and may
+  still be used, and on AGNOS 21 they cannot be changed or turned off from the UI. The README tells anyone who wants
+  authentication off to turn it off and delete the credentials on the AGNOS 20.8 build before the update. The modem's
+  behaviour on AGNOS 21 is not tested.
 - Pin: `follow/candidates/agnos-21-runit.json` (`wpa3.sae=9`, `agnos-21-wpa3.9` planned; see its README). Its boot is
   the WPA3 boot built 2027-01-01 for `32f54e70` with the two reviewed kernel patches; the pin is not in
   `agnos/pins.json`. Before that build the boot was a placeholder. A pin with every boot hash `0` × 64 still holds in
@@ -834,10 +836,10 @@ whenever every run was carried out, whatever the verdicts (`--help`).
 
 ## AGNOS 21 (runit): the fork's modem.py
 
-On runit AGNOS runs `/usr/comma/modem.py` as user comma (`services.sh` line 168: `run_service background comma modem
-/usr/bin/python3 -u /usr/comma/modem.py`), in the `background/modem` cgroup together with the pppd it starts through
-sudo. The fork carries APN authentication (PAP/CHAP) there by binding its own copy over that file, next to the networkd
-override.
+On runit AGNOS runs `/usr/comma/modem.py` as user comma (`services.sh` line 168 at agnos-builder `f46029dac`, line 201
+at `b96a418af`: `run_service background comma modem /usr/bin/python3 -u /usr/comma/modem.py`), in the
+`background/modem` cgroup together with the pppd it starts through sudo. The fork carries APN authentication (PAP/CHAP)
+there by binding its own copy over that file, next to the networkd override.
 
 - `follow/reference/agnos21/modem.py` is the reviewed stock file (`0e1746c2…`, agnos-builder `f46029dac`; the v3
   probe of system `61269e0a…` records the same hash). `userspace/modem/agnos-21/modem.patch` is the fork's 20.6 change
@@ -845,10 +847,12 @@ override.
   removed or changed; hunks 2, 3 and 16 are re-diffed for their context only. What 20.6's stock had and 21's has not
   went with stock: `resolvectl` and `maybe_install_dns` (with its session kill on a DNS failure), the ModemManager
   mask and stop through `systemctl`, and pppd's `usepeerdns`; 21's `install_dns` writes `/dev/shm/modem.dns` for
-  networkd. `stop()` and the SIGTERM handler are stock 21's. `userspace/modem/agnos-21/modem.py` (`ff4c9fc4…`) is
-  exactly reference + patch. `scripts/test_modem_agnos21.py` checks that the fork's change and the stock 20.6 -> 21
-  change are each unchanged in it, and runs the 20.x modem tests (APN store reader, secret boundary, AT after the port
-  sync, AT-lock wait) on it.
+  networkd. `stop()` and the SIGTERM handler are those of that stock; stock `6c999eac…` has neither (see the last
+  subsection).
+  `userspace/modem/agnos-21/modem.py` (`ff4c9fc4…`) is exactly reference + patch; the first AGNOS 21 fixture pin
+  (`scripts/fixtures/agnos-21-runit-61269e0a.json`) names it. `scripts/test_modem_agnos21.py` checks that the fork's
+  change and the stock 20.6 -> 21 change are each unchanged in it, and runs the 20.x modem tests (APN store reader,
+  secret boundary, AT after the port sync, AT-lock wait) on it.
 - A runit pin's `modem` override block names them: `{path, sha256, stock_sha256, patch, service_line_sha256}`.
   `compose.py` checks the file against the pin, against reference + patch (applied in a scratch repository), against
   the stdlib import allowlist (the 20.x list plus `pathlib`, for runit only) and for the `fork_apn_auth` marker line.
@@ -870,8 +874,9 @@ override.
   `/run/wpa3/modem.restart-token` when modem is up (as for networkd), binds the copy over `/usr/comma/modem.py` and
   checks it through the bind (`bind`), and runs `sudo sv restart modem`. A state in parentheses is written as
   `inactive <state>` with nothing changed. The token goes as for networkd.
-- It then waits up to 30 s for a PID other than the one before the restart (stock's TERM handler only ends its loop,
-  an AT read can take 5 s, then `stop()` ends pppd; this launcher never sends KILL), and up to 5 s more when the old
+- It then waits up to 30 s for a PID other than the one before the restart (on stock `0e1746c2…` the TERM handler
+  only ended the loop, an AT read could take 5 s, then `stop()` ended pppd; stock `6c999eac…` has no TERM handler and
+  ends at once, so the 30 s are only a guard there; this launcher never sends KILL), and up to 5 s more when the old
   process is gone by then but `sv status` shows no new `run:` PID yet (`finish:` while runsv runs `./finish`, or
   `down:`: runsv starts `./run` after the finish), reads `/dev/shm/modem` for up to
   20 s until it carries `fork_apn_auth` (`none`, `pap` or `chap`, published from the override's first state), and
@@ -922,3 +927,57 @@ override.
   means nothing bound and an `inactive` state, that a boot has at most one record, and that such an exit of a bound
   override leaves it unbound with a record or an earlier claim. `scripts/test_wpa3_networkd_override.sh` does the same
   for networkd. They are offline only and do not establish device behaviour.
+
+### The override on stock `6c999eac…` (candidate variant, not live)
+
+Released AGNOS 21 (agnos-builder `b96a418af`, system `d47194b1…`) ships another `modem.py` than the one above:
+`6c999eac…`, the same as `e78b911a…`'s (`follow/reference/agnos21-c0cc69819/modem.py`; both v3 probes record it).
+The fork's change is re-authored on it as reviewed stock + patch:
+
+- `userspace/modem/agnos-21-c0cc69819/modem.py` (`6f995add…`) is exactly
+  `follow/reference/agnos21-c0cc69819/modem.py` + `userspace/modem/agnos-21-c0cc69819/modem.patch` (15 hunks; its
+  header has the command that regenerates the body). The launcher (`launcher-modem-runit.patch`), the pin's modem
+  block, the compose checks and G9/G10 are the ones above, unchanged.
+- `follow/candidates/agnos-21-runit-apn.json` is the Wi-Fi-first candidate with only its `modem` block replaced by
+  `{path, sha256, stock_sha256, patch, service_line_sha256}` for this override (service line `5ae81058…`, the same
+  as the candidate's). It is not in `agnos/pins.json` and not device-tested; `follow/candidates/README.md` has its
+  checks and promotion path.
+- What the fork changes is the 20.6 change, with these differences; the first two and the last follow changes in stock,
+  the other three are the fork's own:
+  - `import tempfile` is back: stock dropped it (#803) with its own temporary-file publish, and the options file
+    needs it. Without it `start()` would fall back to stock's empty user and password with no error in the log
+    beyond its warning; the tests guard that.
+  - The APN-auth store check sits in stock's new `_setup_changed` (#800), before the `GsmApn` check, instead of
+    `_params_changed`. `run()` calls it in every state but INITIALIZING and DISCONNECTING. Stock's `_do_searching`
+    no longer syncs roaming (a change reconnects through `_setup_changed`, and INITIALIZING publishes the new value),
+    so the fork's lines there went with it.
+  - The CEER log line logs only the cause `_diag_ceer` accepts (a cause code, `No report` or `No cause
+    information`), never the reply as read: other lines of an AT reply can be anything.
+  - pppd's options file (`/dev/shm/modem_pppd_auth_*`, `mkstemp`, mode 0600) is removed once `ppp0` has its address
+    and when pppd exits (a retry writes a new one), besides `start()`, `kill()`, the sweep at start and the
+    finish wrapper. While pppd authenticates it exists; for the rest of a session it does not.
+  - `AT+QICSGP` (modems without `AT+CGAUTH`) carries the APN in the same command, so it is sent only when the APN
+    passes the rule the user and password pass (`_quotable`: printable ASCII (0x21-0x7e, so no space) without `"`,
+    `\` or `,`).
+    Otherwise nothing is written, not even "off" (protocol 0), a warning without the value is logged, an
+    `auth warning` event is published and the read-back is marked failed. `AT+CGAUTH` has no APN field and is
+    unaffected.
+  - Stock `6c999eac…` has no `stop()`, no `main()` and no signal handling, and the override adds none: `kill()`
+    is stock's with the fork's file removal first, and the entry point is stock's.
+- Unchanged from 20.x: the read-only store reader and `_resolve_auth` (the one rule for what reaches the modem and
+  pppd), the redaction of every AT command that carries or returns credentials (`_at(cmd, shown=…)`), the diag
+  sections the APN UI's status page reads, the `fork_apn_auth` marker in every publish, and pppd's argv:
+  `PPPD_CMD[:-4] + ["file", <path>]`, with no `debug`, `dump`, `show-password`, `logfile` or `record`.
+  "off" (`auth: none`) writes protocol 0 with empty strings.
+- Logs: on AGNOS 21 everything modem.py, pppd and chat print goes to `/var/log/messages`. The lines sudo writes for
+  each command are not there: upstream's `rsyslog.conf` drops them as a volume rule (modem.py runs sudo all the time).
+  That is upstream's choice and may change, so nothing relies on it: pppd's command line has only the options file's
+  path.
+- `scripts/test_modem_agnos21_6c999eac.py` pins the files and the candidate variant, checks the change against the
+  first 21 one line by line (what was added and removed, with the stock functions touched and the functions added),
+  runs the 20.x modem tests (store reader, secret boundary, AT after the port sync, AT-lock wait) and this port's cases
+  (PAP and CHAP argv ending in `file <path>`, the same module without `import tempfile`, the options file's
+  removals, the CEER line with foreign lines in the reply, the APN rule for `AT+QICSGP`, a walk through `run()` with
+  no `error in` line and the status page's rows), and composes the variant on comma nightly's tree in every follow
+  mode with both launcher shell tests on the composed launcher. They are offline only and do not establish device
+  behaviour.

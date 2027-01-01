@@ -98,3 +98,53 @@ Kernel follow's K0 then reads this pin (it has the highest `wpa3.sae` tag), so i
 
 The first AGNOS 21 candidate (agnos-builder `f46029dac`, system `61269e0a…`, the 20.8 boot and tag, the 17-hunk modem
 override) is kept as a test fixture, `scripts/fixtures/agnos-21-runit-61269e0a.json`; comma never shipped that image.
+
+## agnos-21-runit-apn.json
+
+The same pin with the fork's APN-auth (PAP/CHAP) modem override: `agnos-21-runit.json` with only its `modem` block
+replaced (owner decision D3, the modem step after Wi-Fi). `scripts/test_modem_agnos21_6c999eac.py` checks that nothing
+else differs.
+
+Status: not device-tested, not in `agnos/pins.json`. The override's review basis and what it changes are in
+`follow/PUBLISHING.md` ("The override on stock `6c999eac…`").
+
+- `modem`: `path` `userspace/modem/agnos-21-c0cc69819/modem.py`, `sha256` `6f995add…`, `stock_sha256` `6c999eac…`
+  (the stock `modem.py` of `d47194b1…`, the same as in `agnos-21-runit.json`), `patch`
+  `userspace/modem/agnos-21-c0cc69819/modem.patch`, `service_line_sha256` `5ae81058…` (the candidate's). The override
+  is exactly `follow/reference/agnos21-c0cc69819/modem.py` + `modem.patch`; `compose.py` refuses it otherwise.
+
+Check it with the commands above and `--pin follow/candidates/agnos-21-runit-apn.json`, on `nightly` and
+`nightly-chestnut`. Every mode must end in `=> would publish`, with `PIN: OK: pinned 21` and these lines in place of
+the candidate's `G5: SKIP` line and its G10 line:
+
+    G5: OK: APN patch apn-auth-nightly-agnos20-nb.patch applies cleanly
+    G9: OK: AGNOS 21 APN UI, stdlib modem override wpa3/modem.py 6f995add8 = reviewed stock 6c999eace + modem.patch, and launcher-modem-runit.patch verified
+    G10: OK: AGNOS 21 image runs runit (probe v3); launcher-wpa3-runit.patch, launcher-modem-runit.patch for runit; SAE change in wpa3/networkd.py 8b9237140 = reviewed stock 67609fc71 + networkd.patch, launcher row for it, ui-wpa3-agnos-networkd.patch
+
+The composed tree then has `wpa3/modem.py` (100644) equal to the override, `WPA3_MODEM_STOCK_SHA256`,
+`WPA3_MODEM_SERVICE_LINE_SHA256` and `WPA3_MODEM_SHA256` filled in `launch_env.sh`, and
+`WPA3-APN-Patch: apn-auth-nightly-agnos20-nb.patch applied` in its message. Both launcher shell tests pass on its
+`launch_chffrplus.sh`:
+
+    bash scripts/test_wpa3_networkd_override.sh <composed launch_chffrplus.sh> <empty dir>
+    bash scripts/test_wpa3_modem_override_runit.sh <composed launch_chffrplus.sh> <empty dir>
+
+The runs of `agnos-21-runit.json` are not changed by this file (the same composed commits as before it was added).
+
+Device checks on a comma four, on top of the candidate's, before this `modem` block may go into `agnos/pins.json`:
+
+- `/run/wpa3_modem_state` is `active 6f995add…` and `/dev/shm/modem` carries `fork_apn_auth`; the APN-auth rows
+  are offered and the status page fills;
+- data over LTE with authentication off (stock behaviour), with PAP and with CHAP (a network that checks the
+  credentials, if one is available);
+- no credential in `/var/log/messages`, `/dev/shm/modem` or any process's command line, after a connect, a
+  denied registration and a failed write;
+- no `/dev/shm/modem_pppd_auth_*` file once `ppp0` has its address, after pppd exits, and after `sv restart modem`;
+- turning authentication off reads back protocol 0 with empty strings;
+- `/data/wpa3_modem_off` and a forced revert leave stock `modem.py` running, with the APN-auth rows withdrawn.
+
+To promote it, together with the candidate or later, in one commit: put this file's `modem` block into the `"21"`
+object of `agnos/pins.json` (the rest of the object is the candidate's); update the tests that read this file
+(`scripts/test_modem_agnos21_6c999eac.py`, `APN_CANDIDATE`, whose `TestApnCandidate` asserts it is not live) and
+those that expect `G5: SKIP` for a live 21 pin; update the README's AGNOS 21 status, which says AGNOS 21 builds ship no
+APN-auth UI and no modem override; run the full test suite.
